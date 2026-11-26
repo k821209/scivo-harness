@@ -260,3 +260,63 @@ def test_a_stale_context_file_reaches_the_model_and_the_person():
     quiet = Briefing(identity={"project_id": "p", "project_name": "P"})
     assert "Context file out of date" not in to_markdown(quiet)
     assert not any("old tools" in row for row in ui.attention(quiet))
+
+
+# ── the pipelines a session starts out knowing about ─────────────────────────
+# 2026-11-26: 31 pipelines registered, and across 40 session logs a pipeline
+# tool was called in 3 of 628 turns — each time because the user had said the
+# word. Of 95 turns that launched a job, none looked first.
+
+PIPES = "## Pipelines"
+
+
+def _with_pipelines(index):
+    identity = {"project_id": "p", "guide_version": "g"}
+    if index is not ...:
+        identity["pipelines"] = index
+    return preflight.to_markdown(preflight.Briefing(identity=identity))
+
+
+def test_registered_pipelines_are_in_the_briefing_one_line_each():
+    text = _with_pipelines({"count": 3, "also_registered": [], "pipelines": [
+        {"name": "rnaseq", "for": "Bulk RNA-seq to TPM.", "latest_version": "3.14.0", "used_here": "2026-11-20T00:00:00Z"},
+        {"name": "sanger-id", "for": "Sanger reads to a species call.", "latest_version": "2.2.0", "used_here": None},
+        {"name": "draft", "for": "", "latest_version": None, "used_here": None}]})
+    section = _section(text, PIPES)
+    assert "- `rnaseq` — Bulk RNA-seq to TPM. · v3.14.0 · run in this project" in section
+    assert "- `sanger-id` — Sanger reads to a species call. · v2.2.0\n" in section + "\n"
+    assert "- `draft` — (no description) · no version registered" in section
+    # … with what to do about them, since a list alone is a list
+    assert "`get_pipeline(name)`" in section and "`pipeline=name`" in section
+
+
+def test_the_pipelines_section_comes_before_the_todos_and_is_always_there():
+    brief = preflight.Briefing(identity={"project_id": "p", "guide_version": "g",
+                                         "pipelines": {"count": 0, "pipelines": [], "also_registered": []}})
+    brief.todos = [{"text": "something", "status": "open"}]
+    text = preflight.to_markdown(brief)
+    assert text.index(PIPES) < text.index("## Open to-dos")
+    assert "_none registered._" in _section(text, PIPES)
+
+
+def test_pipelines_past_the_ones_spelled_out_are_still_named():
+    text = _with_pipelines({"count": 3, "pipelines": [{"name": "a", "for": "does a", "latest_version": "1", "used_here": None}],
+                            "also_registered": ["b", "c"]})
+    assert "- also registered: `b`, `c`" in _section(text, PIPES)
+
+
+def test_none_registered_unreadable_and_not_reported_do_not_read_alike():
+    none = _section(_with_pipelines({"count": 0, "pipelines": [], "also_registered": []}), PIPES)
+    unread = _section(_with_pipelines({"count": None, "error": "could not read the registry: boom"}), PIPES)
+    old = _section(_with_pipelines(...), PIPES)
+    assert "_none registered._" in none
+    assert "could not be read" in unread and "boom" in unread and "none registered" not in unread
+    assert "predates the index" in old and "`list_pipelines()`" in old
+    assert len({none, unread, old}) == 3
+
+
+def test_a_long_description_does_not_take_the_briefing_over():
+    text = _with_pipelines({"count": 1, "also_registered": [], "pipelines": [
+        {"name": "a", "for": "x" * 2000, "latest_version": "1", "used_here": None}]})
+    line = next(l for l in _section(text, PIPES).splitlines() if l.startswith("- `a`"))
+    assert len(line) < 260

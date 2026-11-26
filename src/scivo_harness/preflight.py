@@ -294,6 +294,48 @@ def machine_section(identity: dict[str, Any]) -> list[str]:
     return out
 
 
+def pipelines_section(identity: dict[str, Any]) -> list[str]:
+    """The account's registered pipelines, one line each, from whoami's
+    `pipelines` — in the briefing so that they are in front of the model for
+    the whole conversation, the way a skill's description is.
+
+    Measured before this existed (2026-11-26): 31 pipelines on the account,
+    and across 40 session logs a pipeline tool was called in 3 of 628 turns —
+    each time because the user had said the word. Of 95 turns that launched a
+    job, none looked first. A registry nobody is shown is opened by nobody.
+
+    Three states that must not read alike: nothing registered, a registry that
+    could not be read, and an MCP too old to report one.
+    """
+    out = ["", "## Pipelines (registered on the account — read like the skill list)", ""]
+    index = identity.get("pipelines")
+    if index is None:
+        return out + ["_not reported: this MCP build predates the index. `list_pipelines()` "
+                      "has them; an absent list here is not \"none registered\"._"]
+    if index.get("error") or index.get("count") is None:
+        return out + [f"_could not be read ({index.get('error') or 'no count'}) — "
+                      "`list_pipelines()` before concluding there is none._"]
+    rows = index.get("pipelines") or []
+    if not rows:
+        return out + ["_none registered._"]
+    out.append(
+        "When a request is something one of these produces, `get_pipeline(name)` "
+        "BEFORE running or writing anything — it is the procedure: steps, formats, "
+        "parameters and what went wrong before. Then pass `pipeline=name` to the "
+        "run tool so the run says which version made it.")
+    out.append("")
+    for row in rows:
+        version = (f" · v{_get(row, 'latest_version')}" if _get(row, "latest_version")
+                   else " · no version registered")
+        here = " · run in this project" if _get(row, "used_here") else ""
+        out.append(f"- `{_get(row, 'name', '?')}` — "
+                   f"{_clip(_get(row, 'for') or '(no description)', 140)}{version}{here}")
+    more = index.get("also_registered") or []
+    if more:
+        out.append("- also registered: " + ", ".join(f"`{name}`" for name in more))
+    return out
+
+
 def to_markdown(brief: Briefing) -> str:
     """The briefing as it is appended to the system prompt."""
     out: list[str] = [
@@ -460,6 +502,8 @@ def to_markdown(brief: Briefing) -> str:
             )
     else:
         out.append("_none registered. `list_datasets` being empty is not evidence the project has no data._")
+
+    out += pipelines_section(brief.identity)
 
     if brief.todos:
         out += ["", "## Open to-dos", ""]
