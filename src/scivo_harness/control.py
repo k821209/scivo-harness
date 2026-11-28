@@ -279,6 +279,7 @@ def _shrink_for_web(data: bytes, mime: str, suffix: str,
     return data, mime, None
 
 
+DEAF_AFTER = 3             # failed reads of the inbox in a row before the head says so
 FLUSH_EVERY = 0.03         # seconds; streaming deltas coalesce into one write
 POLL_ACTIVE = 0.15         # seconds between reads of web input while the session is busy
 POLL_IDLE = 0.5            # … and once it has been quiet for ACTIVE_WINDOW
@@ -585,6 +586,13 @@ class Control:
     _head_beat_every: float = BEAT_EVERY
     _head_waiting: list = field(default_factory=list)
     _head_hint: bool = False
+    # Since when (wall clock, ms) this session has been unable to read what
+    # is typed to it, or None. It goes in the head because the heartbeat is a
+    # WRITE: on 2026-11-29 six sessions on one machine could not read their
+    # inboxes, each said so in its own log, and every one of them stayed
+    # "live" on every screen for as long as a beat still got through.
+    _deaf_since: int | None = None
+    _head_deaf: int | None = None
     # The lease: when it was last renewed, and whether something (a viewer, a
     # newcomer asking "are you there?") wants it renewed now.
     _lease_at: float = 0.0
@@ -1246,6 +1254,7 @@ class Control:
         self._head_beat_every = beat_every
         self._head_hint = self._poll_s >= 2
         self._head_waiting = self._waiting()
+        self._head_deaf = self._deaf_since
         await self._call("put_page_data", pub_id=self.link.pub_id, collection="content",
                          doc_id="head", data={
                              "sid": self.sid, "rev": self._rev, "state": state,
@@ -1288,7 +1297,32 @@ class Control:
                              # looked frozen and could not be unfrozen from
                              # the screen in front of its owner.
                              "waiting": self._head_waiting,
+                             # Not None: this session's reads of its inbox
+                             # are failing, since then. A reader that sees a
+                             # fresh beat beside this must not call the
+                             # session live — it is talking and cannot hear.
+                             "deaf_since": self._head_deaf,
                          })
+
+    def _set_deaf(self, deaf: bool) -> None:
+        """Say that the inbox stopped being readable, or that it is again.
+
+        Once each way, in the log and in the head — and the head is written
+        now, not at the next beat: an idle session beats every five minutes.
+        (The status line wakes the writer, which sees the head is behind.)
+        """
+        if deaf == (self._deaf_since is not None):
+            return
+        if deaf:
+            self._deaf_since = _now_ms()
+            self.status("the page cannot reach this session's inbox — messages from "
+                        "the web are not arriving", level="error")
+        else:
+            minutes = max(1, round((_now_ms() - self._deaf_since) / 60_000))
+            self._deaf_since = None
+            self.status(f"messages from the web are arriving again — the inbox could "
+                        f"not be read for about {minutes} min; anything typed in that "
+                        f"time is read now")
 
     def _waiting(self) -> list[dict[str, Any]]:
         """Every card still waiting for the owner, oldest first."""
@@ -1478,6 +1512,8 @@ class Control:
                     # your answer" bar reads this, and must not sit there for
                     # five minutes after the answer.
                     or self._waiting() != getattr(self, "_head_waiting", [])
+                    # Deaf, or no longer: said when it happens.
+                    or self._deaf_since != self._head_deaf
                     or self._lease_due):
                 try:
                     await self._write_head(state="live")
@@ -1752,9 +1788,8 @@ class Control:
             except Exception as exc:  # noqa: BLE001
                 failures += 1
                 self.errors.append(f"poll: {type(exc).__name__}: {exc}")
-                if failures == 3:
-                    self.status("the page cannot reach this session's inbox — messages from "
-                                "the web are not arriving", level="error")
+                if failures == DEAF_AFTER:
+                    self._set_deaf(True)
                 # Doubling, capped: a network that is away stays away for
                 # minutes, and eleven of these loops at a fixed half-second
                 # was traffic spent on nothing during the one event where the
@@ -1769,12 +1804,12 @@ class Control:
                 # nothing ever said the inbox was unreachable.
                 failures += 1
                 self.errors.append(f"poll: {outcome.error}")
-                if failures == 3:
-                    self.status("the page cannot reach this session's inbox — messages from "
-                                "the web are not arriving", level="error")
+                if failures == DEAF_AFTER:
+                    self._set_deaf(True)
                 await asyncio.sleep(min(30.0, 0.5 * 2 ** failures))
                 continue
             failures = 0
+            self._set_deaf(False)
             told = self.listening
             acted = await self._intake(outcome.items)
             if told and acted:

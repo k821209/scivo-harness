@@ -51,6 +51,7 @@
   .sc-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
   .sc-dot.live { background: #3fb67b; box-shadow: 0 0 0 3px rgba(63,182,123,.18); }
   .sc-dot.stale { background: var(--warn); }
+  .sc-dot.deaf { background: var(--warn); box-shadow: 0 0 0 3px rgba(224,168,74,.22); }
   .sc-dot.ended { background: var(--err); }
   .sc-spacer { flex: 1; }
   /* overscroll-behavior: the page is usually inside a frame in the dashboard,
@@ -677,9 +678,15 @@
     const unanswered = S.unanswered && head.beat === S.unanswered.beat
       ? Date.now() - S.unanswered.since : 0;
     const gone = age > allowed || unanswered > STALE_MS;
-    const state = head.state === "ended" ? "ended" : gone ? "stale" : "live";
+    // Beating, and saying of itself that it cannot read its inbox: its
+    // heartbeat is a write and what is typed here is a read on its side, and
+    // one can fail without the other. Six sessions on one machine did exactly
+    // that on 2026-11-29 and every one of them read "connected" here.
+    const deaf = !gone && head.state !== "ended" && head.deaf_since ? head.deaf_since : 0;
+    const state = head.state === "ended" ? "ended" : gone ? "stale" : deaf ? "deaf" : "live";
     S.gone = state === "stale";
     setDot(state, { live: "connected",
+      deaf: "not receiving for " + span(Date.now() - deaf) + " — the session is running but cannot read its inbox; what you type is kept until it can",
       stale: "not answering for " + span(Math.max(age, unanswered)) + " — the session is stopped or gone; restart it where it runs",
       ended: "session ended — run /scivo-control again" }[state]
       + " · " + (head.model || "") + " · " + head.sid + (LIVE ? "" : " · polling"));
@@ -689,6 +696,8 @@
       const waiting = via.dataset.waiting || (via.dataset.waiting = via.textContent);
       via.textContent = S.gone
         ? "you · web · not delivered — the session is not answering. It will be read only if that session comes back; a restarted one starts clean."
+        : state === "deaf"
+        ? "you · web · not read yet — the session cannot reach its inbox. It is kept, and read when the session can again."
         : waiting;
     }
   }
