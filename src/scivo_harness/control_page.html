@@ -53,7 +53,10 @@
   .sc-dot.stale { background: var(--warn); }
   .sc-dot.ended { background: var(--err); }
   .sc-spacer { flex: 1; }
-  .sc-log { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  /* overscroll-behavior: the page is usually inside a frame in the dashboard,
+     and a flick past the end of the log would otherwise scroll the dashboard
+     under it. */
+  .sc-log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   .sc-empty { color: var(--muted); text-align: center; margin: auto; max-width: 420px; }
   .sc-user { align-self: flex-end; max-width: 85%; background: var(--user); border: 1px solid var(--line);
     padding: 8px 12px; border-radius: 12px 12px 2px 12px; white-space: pre-wrap; word-break: break-word; }
@@ -146,12 +149,45 @@
   .sc-waiting { display: block; width: 100%; text-align: left; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 10px; background: var(--panel); color: var(--warn); font: inherit; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
   .sc-waiting[hidden] { display: none; }
   .sc-flash { outline: 2px solid var(--warn); outline-offset: 3px; }
+  .sc-names { min-width: 0; }
+  .sc-attach { display: none; flex: none; width: 44px; padding: 0; align-items: center; justify-content: center; }
+  .sc-attach svg { width: 20px; height: 20px; }
+  .sc-narrow { display: none; }
+  /* A phone. Measured in the dashboard's Connect tab (2026-11-28, 360x740):
+     this header took 68px, the waiting bar 78px and the hint 36px, and with
+     the dashboard's own bars above them the conversation was left 186px of
+     the screen — 86px on a 280px-wide one. The hint is about keys a phone
+     does not have; the name and the state fit one line; the waiting bar says
+     what it has to say in one. */
+  @media (max-width: 560px) {
+    .sc-head { padding: 6px 10px; gap: 8px; }
+    .sc-names { flex: 1; display: flex; align-items: baseline; gap: 8px; }
+    .sc-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sc-sub { flex: 1 1 0; min-width: 0; }
+    .sc-head .sc-spacer { display: none; }
+    .sc-log { padding: 12px 10px; }
+    .sc-user { max-width: 92%; }
+    .sc-foot { padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
+    .sc-hint { display: none; }
+    .sc-waiting { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }
+    .sc-wide { display: none; }
+    .sc-narrow { display: inline; }
+    .sc-row { gap: 6px; }
+  }
+  /* A finger. 36px buttons are under what a thumb hits reliably, and a text
+     box under 16px makes iOS zoom the page on focus. Pasting and dropping an
+     image are not things a phone does, so it gets a button for it. */
+  @media (pointer: coarse), (max-width: 560px) {
+    .sc-btn { min-height: 44px; }
+    .sc-input { min-height: 44px; font-size: 16px; }
+    .sc-attach { display: inline-flex; }
+  }
 </style>
 
 <div id="sc-root">
   <div class="sc-head">
     <span class="sc-dot" id="sc-dot"></span>
-    <div style="min-width:0">
+    <div class="sc-names">
       <div class="sc-title" id="sc-title">scivo-control</div>
       <div class="sc-sub" id="sc-sub">waiting for the local session…</div>
     </div>
@@ -163,6 +199,8 @@
     <button type="button" class="sc-waiting" id="sc-waiting" hidden></button>
     <div class="sc-menu" id="sc-menu" hidden></div>
     <div class="sc-row">
+      <button type="button" class="sc-btn sc-attach" id="sc-attach" title="Attach an image" aria-label="Attach an image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></button>
+      <input type="file" id="sc-file" accept="image/*" multiple hidden>
       <textarea class="sc-input" id="sc-input" rows="1" placeholder="Message your session — / for commands · paste or drop an image"></textarea>
       <button class="sc-btn primary" id="sc-send">Send</button>
     </div>
@@ -381,9 +419,16 @@
     S.waiting = cards;
     if (!cards.length) { waitingBar.hidden = true; return; }
     const what = cards[0].kind === "approval" ? "a tool to be approved" : "a question to be answered";
-    waitingBar.textContent = "The session is waiting for you: " + what
-      + (cards.length > 1 ? " (and " + (cards.length - 1) + " more)" : "")
+    // Two wordings, one shown: the sentence where there is room for it, and
+    // what a 280px-wide screen can hold on one line (the CSS picks).
+    const more = cards.length > 1 ? " (and " + (cards.length - 1) + " more)" : "";
+    const wide = document.createElement("span"); wide.className = "sc-wide";
+    wide.textContent = "The session is waiting for you: " + what + more
       + ". Until then it may not act on what you type — show it ↑";
+    const narrow = document.createElement("span"); narrow.className = "sc-narrow";
+    narrow.textContent = "↑ " + (cards[0].kind === "approval" ? "Approval needed" : "Answer needed")
+      + (cards.length > 1 ? " (+" + (cards.length - 1) + ")" : "") + " — tap to show";
+    waitingBar.replaceChildren(wide, narrow);
     waitingBar.hidden = false;
   }
   waitingBar.onclick = () => {
@@ -772,6 +817,19 @@
     try { S.images.push(await shrinkImage(file)); renderChips(); }
     catch (e) { alert("Could not attach image: " + e.message); }
   }
+  // A phone has no paste-an-image and no drop: a button that opens its own
+  // picker (camera, gallery, files), feeding the same path.
+  const fileInput = $("sc-file");
+  $("sc-attach").onclick = () => fileInput.click();
+  fileInput.addEventListener("change", () => { [...fileInput.files].forEach(addImage); fileInput.value = ""; });
+  // The placeholder explains keys and gestures a phone does not have, and at
+  // 280px it wrapped to three lines inside a one-line box.
+  const narrowScreen = window.matchMedia("(max-width: 560px)");
+  const wordPlaceholder = () => {
+    input.placeholder = narrowScreen.matches ? "Message…" : "Message your session — / for commands · paste or drop an image";
+  };
+  wordPlaceholder();
+  narrowScreen.addEventListener("change", wordPlaceholder);
   input.addEventListener("paste", (e) => {
     const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
     if (!files.length) return;
