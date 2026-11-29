@@ -388,10 +388,20 @@ rather than an empty log.
 the tools, the shell and the files are local, and so is the Claude login.
 
 **Local images render.** A `![](path/to/screenshot.png)` in the model's
-reply is inlined as a data URI on the way to the page (up to 200 KB each,
-300 KB per message; larger ones are left with a size note). The page runs on
-an https origin and cannot fetch file:// paths, so without this a shot the
-model referenced was just a broken-image icon.
+reply is inlined as a data URI on the way to the page (downscaled to fit
+500 KB each, 1.5 MB per message; what still does not fit is left with a size
+note). The page runs on an https origin and cannot fetch file:// paths, so
+without this a shot the model referenced was just a broken-image icon.
+
+**Local videos play.** The same line with a video — `![](path/to/clip.mp4)`,
+also .m4v, .webm, .mov, up to 300 MB a file — is uploaded to the project's
+storage under the session's page and played where it was written: the reply
+says "uploading video" until it is there, and says why if it could not be
+shown. It needs the Scivo MCP at v0.1.20261129 or later. The upload runs on a
+connection of its own, so the session goes on reading what is typed; the
+videos of a session are removed when the next session starts on the page, so
+one worth keeping goes to Materials. Both follow one rule about which files
+may go: under the project, or a directory given with `--add-dir`.
 
 **The page renders what the model writes.** Markdown comes out with tables,
 code highlighting and Korean text, and slash commands complete from a menu
