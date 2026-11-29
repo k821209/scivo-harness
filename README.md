@@ -334,8 +334,15 @@ which paper a lecture would be built on. Now the question is asked:
 Type a number, several numbers for a multi-choice question, or your own words
 — an answer that is not one of the options is passed through as written.
 Blank skips, and the model is told nobody answered. In `scivo run` the tool is
-refused with instructions to put the question in its answer instead. While
-`/scivo-control` is on, the page says a question is waiting in the terminal.
+refused with instructions to put the question in its answer instead.
+
+While `/scivo-control` is on, the question is a card on the page AND is
+printed in the terminal, choices and all; whichever answers first — a number
+or your own words here, or the card — is the answer, and the card then says
+it was answered in the terminal. A permission works the same way (`y`, `a`,
+`n` here, or the card). Enter alone does nothing in that state: the person
+who can see the question may be at the page, and a stray key in a terminal
+nobody is watching must not skip it or approve a call.
 
 ## Context, inside a session
 

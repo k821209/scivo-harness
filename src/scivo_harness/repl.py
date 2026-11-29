@@ -159,6 +159,49 @@ def _wake_summary(notes: list[str], *, name: int = 2, clip: int = 90) -> str:
             + (f" (+{rest} more above)" if rest > 0 else ""))
 
 
+_BACKGROUND_COMMAND = re.compile(r'^Background command "(?P<what>.*)" (?P<how>completed|failed|was stopped\b.*?)'
+                                 r'(?: \(exit code (?P<code>-?\d+)\))?\.?$')
+
+
+def _task_said(summary: str) -> str:
+    """A task's own summary, as one phrase: what it was, and how it ended only
+    where the status beside it does not already say.
+
+    The CLI words a background command as `Background command "<what the
+    call was for>" completed (exit code 0)`, and that was printed after "task
+    b… completed —", cut at 120 characters: the status twice, and the
+    description cut mid-word before its end.
+    """
+    text = " ".join(str(summary or "").split())
+    found = _BACKGROUND_COMMAND.match(text)
+    if not found:
+        return text[:300]
+    code = found.group("code")
+    tail = f" (exit code {code})" if code not in (None, "0") else ""
+    how = found.group("how")
+    tail += f" — {how}" if how.startswith("was stopped") and how != "was stopped" else ""
+    return (found.group("what")[:300] + tail).strip()
+
+
+def _wake_shown(notes: list[str]) -> str:
+    """What the terminal shows where a typed line would be, for a turn nobody
+    typed: what finished, and that it is being picked up.
+
+    The line sent to the model is an instruction to the model ("this
+    session's own task, and the notification is above in this conversation.
+    Nobody typed this: …"), and it was echoed whole at the prompt. A person
+    reading the terminal wants the first half of that and none of the second.
+    """
+    def short(note: str) -> str:
+        # "task b… completed (what it was), output in /…" — the first three
+        # words; what it was is on the notice's own line, just above.
+        return note.split(", output in ", 1)[0].split(" (", 1)[0]
+    if not notes:
+        return ui.dim("(a background task finished — picking it up)")
+    what = short(notes[0]) if len(notes) == 1 else f"{len(notes)} background tasks finished"
+    return ui.dim("(" + ui.clip(what, 96) + " — picking it up)")
+
+
 def _net_record(*args, **kwargs) -> None:
     """The shared outbound-call log — see netlog.py."""
     from .netlog import record
@@ -297,7 +340,16 @@ def _refused_unrun(block) -> str:
 def _preview(tool: str, payload: dict[str, Any]) -> str:
     """One line describing a tool call, without dumping its arguments."""
     if tool == "Bash":
-        return str(payload.get("command", ""))[:110]
+        # What the call is FOR, when the model said, and then the command. The
+        # command alone was its first 110 characters — a heredoc's newlines
+        # and all — while the one sentence written to describe it went
+        # unprinted. One line: the first line of the command, and a mark when
+        # there is more of it.
+        command = str(payload.get("command", "")).strip()
+        head, _, rest = command.partition("\n")
+        head = head[:160] + ("…" if len(head) > 160 else "") + (" …" if rest.strip() else "")
+        said = " ".join(str(payload.get("description") or "").split())
+        return f"{said}  ·  {head}" if said and head else (said or head)
     if tool in {"Read", "Write", "Edit"}:
         return str(payload.get("file_path", ""))
     if tool == "Task":
@@ -310,7 +362,18 @@ def _preview(tool: str, payload: dict[str, Any]) -> str:
 
 
 def _k(n: int) -> str:
+    """A token count a person can read: 24.5k, 102M, 3.69B — a long session's
+    cache figure had grown to "3690486.5k"."""
+    for size, unit in ((1_000_000_000, "B"), (1_000_000, "M")):
+        if n >= size:
+            return f"{n / size:.3g}{unit}"
     return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+# A call that worked and took less than this prints no "done" line: the next
+# line says as much, and 250 calls were 250 lines of "done in 0.1s". The page
+# keeps every one. A call that failed, or was blocked, always says so.
+DONE_LINE_AFTER = 2.0
 
 
 def cache_note(message: Any) -> str:
@@ -380,6 +443,9 @@ class Repl:
         # answer is a second thing to keep true, and the one reader that
         # matters already consults both.
         self._own_tasks: set[str] = set()
+        # task id -> the tool call it belongs to, from the CLI's own
+        # announcement that the task started.
+        self._task_calls: dict[str, str] = {}
         self._runs_task: asyncio.Task | None = None
         self._runs_since: str | None = None
         # Where this session filed its runs, so the watch reads those and
@@ -411,6 +477,10 @@ class Repl:
         delta = raw.get("delta") or {}
         if delta.get("type") == "text_delta":
             text = delta.get("text", "")
+            if text and getattr(self, "_last_out", None) == "tool":
+                print()                 # one blank line between calls and words
+            if text:
+                self._last_out = "text"
             print(text, end="", flush=True)
             self._streamed += text
             if self.control:
@@ -468,13 +538,15 @@ class Repl:
                     self._streamed = self._streamed.replace(block.text, "", 1)
                     continue
                 # Partial streaming was absent, or this block had no deltas.
+                if getattr(self, "_last_out", None) == "tool":
+                    print()
+                self._last_out = "text"
                 print(block.text, end="", flush=True)
                 if self.control:
                     self.control.delta(block.text)
             elif isinstance(block, ThinkingBlock):
                 continue
             elif isinstance(block, ToolUseBlock):
-                print()
                 label = scivo_tool_label(block.name)
                 detail = _preview(block.name, block.input or {})
                 # Numbered and clocked: four identical `ssh …` lines in a row
@@ -483,8 +555,7 @@ class Repl:
                 self._tool_started[block.id] = (self.tool_calls, time.monotonic())
                 self._tool_asked[block.id] = (block.name, block.input or {})
                 stamp = time.strftime("%H:%M:%S")
-                line = f"  #{self.tool_calls} {stamp}  {label}" + (f"  {detail}" if detail else "")
-                print(ui.dim(line), flush=True)
+                Repl._tool_line(self, f"  #{self.tool_calls} {stamp}  {label}" + (f"  {detail}" if detail else ""))
                 if self.control:
                     self.control.tool(f"#{self.tool_calls} {stamp} {label}", detail)
                 if label in RUN_CREATING_TOOLS:
@@ -506,6 +577,17 @@ class Repl:
         # reply empties it, in `_on_stream`.
         if self.control:
             self.control.end_assistant()
+
+    def _tool_line(self, line: str, paint=ui.dim) -> None:
+        """One line for a call, set apart from words by a blank line and from
+        other calls by nothing, cut to the terminal rather than wrapped."""
+        last = getattr(self, "_last_out", None)
+        if last == "text":
+            print("\n")              # ends the words' own line, then one blank
+        elif last != "tool":
+            print()
+        self._last_out = "tool"
+        print(paint(ui.clip(line, ui.columns())), flush=True)
 
     def _on_tool_result(self, message: Any) -> None:
         """Close the line its call opened, with how long it took.
@@ -531,7 +613,8 @@ class Repl:
             reason = _result_reason(block) if state != "ok" else ""
             line = f"  #{number} {mark} {took}" + (f"  {reason}" if reason else "")
             paint = {"blocked": ui.yellow, "failed": ui.red}.get(state, ui.dim)
-            print(paint(line), flush=True)
+            if state != "ok" or seconds >= DONE_LINE_AFTER:
+                Repl._tool_line(self, line, paint)
             if self.control:
                 self.control.tool(f"#{number}", f"{mark} {took}" + (f" — {reason}" if reason else ""))
 
@@ -907,7 +990,7 @@ class Repl:
         stamp = time.strftime("%H:%M:%S")
         status = str(getattr(message, "status", ""))
         task = str(getattr(message, "task_id", ""))[:12]
-        summary = str(getattr(message, "summary", "")).strip().replace("\n", " ")[:120]
+        summary = _task_said(str(getattr(message, "summary", "")))
         # Whose task this was. The CLI has always said — `session_id` is a field
         # on the message — and this read `task_id`/`status`/`summary` and threw
         # the rest away. Four notifications for tasks this session never
@@ -922,10 +1005,26 @@ class Repl:
         # start.
         full = str(getattr(message, "task_id", "") or "")
         owned = self._task_ownership(full, where, output)
+        # The call the task belongs to. One this process issued and is still
+        # waiting on is its own whatever else is or is not on record — a
+        # resumed session, a CLI that did not announce the start.
+        call = str(getattr(message, "tool_use_id", "") or "") \
+            or getattr(self, "_task_calls", {}).pop(full, "")
+        waiting_on = bool(call) and call in self._tool_started
+        if waiting_on:
+            owned = "own"
         mine = owned == "own"
+        if mine and (waiting_on or not output):
+            # A FOREGROUND call's own task. Its result is handed back inside
+            # the turn and the call has its own line; a notice on top of that
+            # said nothing new, four lines at a time.
+            if full:
+                self._forget_task(full)
+            return
+        ui.clear_activity()
         paint = ui.red if status in ("failed", "errored") else ui.yellow
-        line = f"  · task {task} {status}" + (f" — {summary}" if summary else "")
-        print(paint(f"\n[{stamp}]") + " " + paint(line), flush=True)
+        line = f"[{stamp}]  · task {task} {status}" + (f" — {summary}" if summary else "")
+        print("\n" + paint(ui.clip(line, ui.columns())), flush=True)
         if owned == "foreign":
             # Printed, because it is true and may matter; never acted on, and
             # it says WHY — a feature that goes quiet for a reason nobody can
@@ -962,9 +1061,6 @@ class Repl:
         # (2026-11-05). A real background task writes an output file and these
         # do not, which is the cheapest line between the two.
         backgrounded = bool(output)
-        if mine and not backgrounded:
-            print(ui.dim(f"    task {full[:12]} ran in the foreground — its result "
-                         f"is already in this turn, nothing to pick up"), flush=True)
         if self.notify_mode != "off" and mine and backgrounded:
             # Printing it was only half the job: the model is not in a turn, so
             # nothing acts on it until the user says something. `/notify off`
@@ -1037,7 +1133,7 @@ class Repl:
                 "  pick it up? [y/N] ", default=typed)).strip()
         if reply.lower() in NOTIFY_YES:
             line = self._wake_line(notes)
-            print(f"{prompt}{line}  {ui.dim('[task]')}", flush=True)
+            print(f"{prompt}{_wake_shown(notes)}  {ui.dim('[task]')}", flush=True)
             return line, "task"
         return reply, "terminal"
 
@@ -1126,9 +1222,29 @@ class Repl:
         A turn that appears with no visible prompt line reads as the model
         talking to itself.
         """
-        line = self._wake_line(self._consume_wake())
-        print(f"{prompt}{line}  {ui.dim('[task]')}", flush=True)
+        notes = self._consume_wake()
+        line = self._wake_line(notes)
+        print(f"{prompt}{_wake_shown(notes)}  {ui.dim('[task]')}", flush=True)
         return line
+
+    def _on_task_started(self, data: dict) -> None:
+        """The CLI saying a task began — which is what makes it this session's.
+
+        It says so in a message of its own (`task_started`), which nothing
+        here read: ownership was learned only from a later "running" update
+        that this CLI does not send for a foreground command. So every Bash
+        call's completion arrived for a task "this process never saw start",
+        and each one printed four lines saying nobody could tell whose it was
+        (user, 2026-11-29 — 250 calls in one session's terminal, and as many
+        warnings on its page).
+        """
+        task = str(data.get("task_id") or "")
+        if not task:
+            return
+        self._remember_task(task)
+        call = str(data.get("tool_use_id") or "")
+        if call:
+            self._task_calls[task] = call
 
     def _on_task_update(self, message) -> None:
         patch = getattr(message, "patch", {}) or {}
@@ -1142,9 +1258,13 @@ class Repl:
         if started and status in ("running", "queued", "starting", "resumed"):
             # Written down, not just remembered: see _task_ownership.
             self._remember_task(started)
-        # Terminal state updates only; running/queued spam the log.
-        if status in ("running", "queued", "starting", "resumed", ""):
+        # Terminal state updates only; running/queued spam the log. And not
+        # the endings a notice follows — completed, failed, stopped: both
+        # printed, so every background task ended twice on the screen.
+        if status in ("running", "queued", "starting", "resumed", "",
+                      "completed", "failed", "stopped"):
             return
+        ui.clear_activity()
         stamp = time.strftime("%H:%M:%S")
         task = str(getattr(message, "task_id", ""))[:12]
         where = str(getattr(message, "session_id", "") or "")
@@ -1154,6 +1274,9 @@ class Repl:
     def _on_system(self, message: SystemMessage) -> None:
         """Compaction is the one background step long enough to look like a hang."""
         data = message.data or {}
+        if message.subtype == "task_started":
+            self._on_task_started(data)
+            return
         if message.subtype == "status" and data.get("status") == "compacting":
             if not self._compacting:
                 self._compacting = True

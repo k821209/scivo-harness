@@ -25,7 +25,7 @@ from typing import Any
 from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
 
 from . import ui
-from .interrupts import echoing, paused
+from .interrupts import echoing, paused, watching
 from .session import scivo_tool_label
 
 # Tools whose effects leave this machine or cannot be undone from here. They are
@@ -65,6 +65,71 @@ def describe(tool_name: str, payload: dict[str, Any]) -> str:
 
 def is_outward(tool_name: str) -> bool:
     return any(marker in tool_name for marker in OUTWARD)
+
+
+def _print_question(item: dict[str, Any]) -> tuple[str, list[dict], bool]:
+    """Show one of the model's questions with its numbered choices."""
+    text = str(item.get("question", "")).strip()
+    options = [o for o in (item.get("options") or []) if isinstance(o, dict)]
+    multi = bool(item.get("multiSelect"))
+    print()
+    print(ui.yellow(f"  {item.get('header') or 'question'}: ") + text)
+    for index, option in enumerate(options, start=1):
+        print(f"    {index}. {ui.bold(str(option.get('label', '')))}"
+              + (ui.dim(f" — {option['description']}") if option.get("description") else ""))
+    return text, options, multi
+
+
+def _read_answer(reply: str, options: list[dict], multi: bool) -> Any:
+    """What a typed reply means: the numbers of choices, or the person's own words."""
+    picked = [options[int(n) - 1].get("label") for n in re.findall(r"\d+", reply)
+              if 0 < int(n) <= len(options)]
+    # A reply that is only numbers and separators is a choice; anything with
+    # other words in it is the person's own answer, digits and all.
+    if picked and not re.sub(r"[\d\s,.]+", "", reply):
+        return picked if multi else picked[0]
+    return [reply] if multi else reply
+
+
+async def _answers_from_keys(watcher, questions: list[dict], answers: dict[str, Any]) -> dict[str, Any]:
+    """The same questions, answered at the terminal while the page shows the card.
+
+    Fills and returns `answers` — the dict the caller handed in, so it can
+    tell an answer given here from one given on the page. An empty line is
+    NOT a skip here: the card on the page is still up for whoever is there,
+    and a stray Enter in a terminal nobody is looking at must not tell the
+    model that nobody answered.
+    """
+    for item in questions:
+        text = str(item.get("question", "")).strip()
+        options = [o for o in (item.get("options") or []) if isinstance(o, dict)]
+        multi = bool(item.get("multiSelect"))
+        hint = "numbers, comma-separated" if multi else "a number"
+        label = f"  {item.get('header') or 'question'} — {hint}, or your own words: " \
+            if len(questions) > 1 else f"  {hint}, or your own words: "
+        reply = ""
+        while not reply:
+            reply = (await watcher.line(ui.cyan(label))).strip()
+        answers[text] = _read_answer(reply, options, multi)
+    return answers
+
+
+async def _decision_from_keys(watcher, prompt: str, held: bool = False) -> str:
+    """An approval typed at the terminal while the page shows the card: the
+    page's own words back — "allow", "always", "deny".
+
+    Only a letter that says something counts. Without the page, Enter alone
+    is a yes, because the person is looking at the prompt; here they may not
+    be, and an Enter left in the terminal must not approve a call.
+    """
+    while True:
+        reply = (await watcher.line(ui.cyan(prompt))).strip().lower()
+        if reply in {"y", "yes", "allow"}:
+            return "allow"
+        if reply in {"a", "always"} and not held:
+            return "always"
+        if reply in {"n", "no", "deny"}:
+            return "deny"
 
 
 class Approvals:
@@ -146,27 +211,41 @@ class Approvals:
             # in the terminal" and then ask in the terminal anyway — the page
             # existed but was never called, so the person at the page had to
             # walk to the terminal.
+            #
+            # And the terminal showed one dim line — not the question, not the
+            # choices — and could not answer it (user, 2026-11-29:
+            # "askquestion 일때는 터미널에서는 처리도 안되는듯?"). The question
+            # is printed here as well, and where a key watcher is reading the
+            # keyboard it takes the answer from here too, whichever comes first.
             ui.clear_activity()
-            print()
-            print(ui.dim("  question — waiting for your answer on the scivo-control page…"))
-            page = await self.remote.ask_question(payload)
+            asked = [item for item in questions if isinstance(item, dict)]
+            for item in asked:
+                _print_question(item)
+            watcher = watching()
+            if watcher is None:
+                print(ui.dim("  waiting for your answer on the scivo-control page…"))
+            else:
+                print(ui.dim("  answer here, or on the scivo-control page — whichever comes first"))
+            typed: dict[str, Any] = {}
+            # A line is being typed: the "working 12s" line redraws over
+            # whatever is on the cursor's row, so it stands down meanwhile.
+            ui.prompt_open += 1 if watcher else 0
+            try:
+                page = await (self.remote.ask_question(
+                    payload, local=_answers_from_keys(watcher, asked, typed))
+                    if watcher else self.remote.ask_question(payload))
+            finally:
+                ui.prompt_open -= 1 if watcher else 0
             if not page:
                 print(ui.dim("  (skipped on the page — the model is told nobody answered)\n"))
                 return PermissionResultAllow(updated_input=payload)
-            print(ui.dim("  answered on the page\n"))
+            print(ui.dim("  answered here\n" if page is typed else "  answered on the page\n"))
             return PermissionResultAllow(updated_input={**payload, "answers": page})
         answers: dict[str, Any] = {}
         for item in questions:
             if not isinstance(item, dict):
                 continue
-            text = str(item.get("question", "")).strip()
-            options = [o for o in (item.get("options") or []) if isinstance(o, dict)]
-            multi = bool(item.get("multiSelect"))
-            print()
-            print(ui.yellow(f"  {item.get('header') or 'question'}: ") + text)
-            for index, option in enumerate(options, start=1):
-                print(f"    {index}. {ui.bold(str(option.get('label', '')))}"
-                      + (ui.dim(f" — {option['description']}") if option.get("description") else ""))
+            text, options, multi = _print_question(item)
             hint = "numbers, comma-separated" if multi else "a number"
             ui.prompt_open += 1
             try:
@@ -182,12 +261,7 @@ class Approvals:
                 ui.prompt_open -= 1
             if not reply:
                 continue
-            picked = [options[int(n) - 1].get("label") for n in re.findall(r"\d+", reply)
-                      if 0 < int(n) <= len(options)]
-            if picked:
-                answers[text] = picked if multi else picked[0]
-            else:
-                answers[text] = [reply] if multi else reply
+            answers[text] = _read_answer(reply, options, multi)
         if not answers:
             print(ui.dim("  (skipped — the model is told nobody answered)\n"))
             return PermissionResultAllow(updated_input=payload)
@@ -209,10 +283,18 @@ class Approvals:
         for line in body.splitlines()[:30]:
             print(f"        {line}")
         if self.remote is not None and self.remote.active:
-            print(ui.dim("        waiting for your answer on the scivo-control page…"))
-            answer = await self.remote.ask_approval(scivo_tool_label(tool_name),
-                                                    f"HELD: {reason}\n\n{body}", True)
-            print(ui.dim(f"        {answer} (from the page)"))
+            watcher = watching()
+            print(ui.dim("        waiting for your answer on the scivo-control page…" if watcher is None else
+                         "        y / n here, or answer on the scivo-control page"))
+            ui.prompt_open += 1 if watcher else 0
+            try:
+                asking = (scivo_tool_label(tool_name), f"HELD: {reason}\n\n{body}", True)
+                answer = await (self.remote.ask_approval(
+                    *asking, local=_decision_from_keys(watcher, "  allow anyway? y / n ", held=True))
+                    if watcher else self.remote.ask_approval(*asking))
+            finally:
+                ui.prompt_open -= 1 if watcher else 0
+            print(ui.dim(f"        {answer}"))
         else:
             ui.prompt_open += 1
             try:
@@ -262,9 +344,15 @@ class Approvals:
         ui.prompt_open += 1
         try:
             if self.remote is not None and self.remote.active:
-                print(ui.dim("              waiting for your answer on the scivo-control page…"))
-                answer = await self.remote.ask_approval(scivo_tool_label(tool_name), detail, outward)
-                print(ui.dim(f"              {answer} (from the page)"))
+                watcher = watching()
+                options = "[y]es / [n]o" if outward else "[y]es / [a]lways / [n]o"
+                print(ui.dim("              waiting for your answer on the scivo-control page…" if watcher is None else
+                             f"              {options} here, or answer on the scivo-control page"))
+                asking = (scivo_tool_label(tool_name), detail, outward)
+                answer = await (self.remote.ask_approval(
+                    *asking, local=_decision_from_keys(watcher, f"  {options}? "))
+                    if watcher else self.remote.ask_approval(*asking))
+                print(ui.dim(f"              {answer}"))
             else:
                 options = "[y]es / [n]o" if outward else "[y]es / [a]lways / [n]o"
                 with echoing():

@@ -1339,7 +1339,29 @@ class Control:
             self.end_assistant()
             self._append({"kind": "status", "text": text, "level": level})
 
-    async def ask_question(self, payload: dict[str, Any], set_aside: str = "") -> dict[str, Any] | None:
+    async def _page_or_local(self, future: asyncio.Future, local) -> tuple[Any, bool]:
+        """Whichever answers first: the page (`future`) or the terminal.
+
+        `local` is an awaitable for the same answer typed at the terminal, or
+        None. An empty answer from it is not an answer — the card stays up.
+        Returns the answer and whether it came from the terminal; the one
+        that lost is cancelled.
+        """
+        if local is None:
+            return await future, False
+        typed = asyncio.ensure_future(local)
+        try:
+            await asyncio.wait({future, typed}, return_when=asyncio.FIRST_COMPLETED)
+            if typed.done() and not typed.cancelled() and typed.exception() is None and typed.result():
+                return typed.result(), True
+            return await future, False
+        finally:
+            if not typed.done():
+                typed.cancel()
+                await asyncio.gather(typed, return_exceptions=True)
+
+    async def ask_question(self, payload: dict[str, Any], set_aside: str = "",
+                           local=None) -> dict[str, Any] | None:
         """Post the model's questions on the page and wait for the owner's answers.
 
         Returned as `{question_text: label_or_text}` or `{question_text: [labels]}`
@@ -1367,8 +1389,9 @@ class Control:
                               "state": "pending"})
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._questions_pending[rid] = _Question(rid, index, future)
+        here = False
         try:
-            answers = await future
+            answers, here = await self._page_or_local(future, local)
         except asyncio.CancelledError:
             self.events[index]["state"] = "skipped"
             self.events[index]["answers"] = None
@@ -1380,6 +1403,10 @@ class Control:
             self._questions_pending.pop(rid, None)
         self.events[index]["state"] = "answered" if answers else "skipped"
         self.events[index]["answers"] = answers
+        if here:
+            # The page shows the card as answered; this says by whom.
+            self.events[index]["note"] = "answered in the terminal: " + "; ".join(
+                ", ".join(map(str, v)) if isinstance(v, list) else str(v) for v in answers.values())[:300]
         self._touch(index)
         return answers
 
@@ -1410,8 +1437,9 @@ class Control:
             out[text or key] = value
         return out
 
-    async def ask_approval(self, tool: str, detail: str, outward: bool) -> str:
-        """Post an approval card and wait for the owner's decision on the page."""
+    async def ask_approval(self, tool: str, detail: str, outward: bool, local=None) -> str:
+        """Post an approval card and wait for the owner's decision — on the
+        page, or typed at the terminal (`local`), whichever comes first."""
         self.end_assistant()
         rid = secrets.token_hex(6)
         index = self._append({"kind": "approval", "rid": rid, "tool": tool, "detail": detail,
@@ -1419,7 +1447,7 @@ class Control:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._approvals[rid] = _Approval(rid, index, future)
         try:
-            decision = await future
+            decision, _ = await self._page_or_local(future, local)
         finally:
             self._approvals.pop(rid, None)
         if outward and decision == "always":

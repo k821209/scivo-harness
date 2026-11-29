@@ -627,9 +627,10 @@ def test_a_foreground_call_s_completion_is_not_work_to_pick_up(capsys):
     _note(stub, task="bezpphd7e", summary="Base ownership on what the session "
                                           "watched start", output="")
     assert not stub._wake.is_set()
-    printed = ANSI.sub("", capsys.readouterr().out)
-    assert "ran in the foreground" in printed
-    assert "nothing to pick up" in printed
+    # And it says nothing. It used to print two lines — the task, and "ran in
+    # the foreground — … nothing to pick up" — under every Bash call, beside
+    # that call's own line (2026-11-29: the terminal of a 250-call session).
+    assert ANSI.sub("", capsys.readouterr().out) == ""
 
 
 def test_a_real_background_task_still_wakes_us(capsys):

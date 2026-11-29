@@ -22,6 +22,12 @@ from typing import Callable, Iterator
 _ACTIVE: "KeyWatcher | None" = None
 
 
+def watching() -> "KeyWatcher | None":
+    """The watcher reading the keyboard for the turn in progress, if there is one."""
+    watcher = _ACTIVE
+    return watcher if watcher is not None and watcher.reads_keys else None
+
+
 @contextlib.contextmanager
 def paused() -> Iterator[None]:
     """Give stdin back to whoever wants to read a line.
@@ -147,6 +153,13 @@ class KeyWatcher:
         self.typed_ahead = ""
         self.interrupted = False
         self._suspended = False
+        # A line being asked for DURING the turn (see `line`): the future it
+        # resolves, what is typed so far, and the words in front of it.
+        self._asking: "asyncio.Future[str] | None" = None
+        self._line = ""
+        self._line_prompt = ""
+        import codecs
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
     def __enter__(self) -> "KeyWatcher":
         global _ACTIVE
@@ -214,11 +227,72 @@ class KeyWatcher:
                 termios.tcsetattr(fd, termios.TCSADRAIN, self._saved)
             self._saved = None
 
+    @property
+    def reads_keys(self) -> bool:
+        """Is this watcher actually reading the keyboard right now?"""
+        return self._fd is not None and not self._suspended
+
+    async def line(self, prompt: str) -> str:
+        """One line typed at the terminal, read WITHOUT taking stdin away.
+
+        A question asked on the web page could not be answered in the
+        terminal at all: reading a line there meant a thread blocked in
+        `input()`, which cannot be withdrawn when the answer arrives from the
+        page and would then swallow the next line typed. This watcher is
+        already reading every key for Esc, so it collects the line itself —
+        and a caller that stops waiting (cancels this) just stops collecting.
+
+        Echoed by hand: the terminal's own echo is off for the session.
+        """
+        if not self.reads_keys:
+            await asyncio.Event().wait()          # nobody at a keyboard: never answers
+        self._asking = asyncio.get_running_loop().create_future()
+        self._line, self._line_prompt = "", prompt
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+        try:
+            return await self._asking
+        except asyncio.CancelledError:
+            # Answered elsewhere: take the half-asked line off the screen.
+            sys.stdout.write("\r\033[K")
+            sys.stdout.flush()
+            raise
+        finally:
+            self._asking = None
+            self._line = ""
+
+    def _redraw(self) -> None:
+        sys.stdout.write("\r\033[K" + self._line_prompt + self._line)
+        sys.stdout.flush()
+
+    def _take(self, text: str) -> None:
+        """Keys for the line being asked."""
+        for ch in text:
+            if self._asking is None or self._asking.done():
+                self.typed_ahead += ch
+            elif ch in "\r\n":
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                self._asking.set_result(self._line)
+            elif ch in "\x7f\x08":
+                self._line = self._line[:-1]
+                self._redraw()
+            elif ch == "\x15":                    # Ctrl-U
+                self._line = ""
+                self._redraw()
+            elif ch >= " ":
+                self._line += ch
+                sys.stdout.write(ch)
+                sys.stdout.flush()
+
     def _read(self) -> None:
         try:
             data = os.read(self._fd, 1024) if self._fd is not None else b""
         except OSError:
             return
+        self._feed(data)
+
+    def _feed(self, data: bytes) -> None:
         if not data:
             return
         # A bare Esc is the stop. Esc followed by anything is an arrow key or
@@ -230,4 +304,10 @@ class KeyWatcher:
             return
         if data.startswith(b"\x1b"):
             return
-        self.typed_ahead += data.decode("utf-8", "replace")
+        # Incremental: a Hangul syllable is three bytes and a read can end
+        # between them.
+        text = self._decoder.decode(data)
+        if self._asking is not None:
+            self._take(text)
+        else:
+            self.typed_ahead += text

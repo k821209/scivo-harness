@@ -36,6 +36,41 @@ def red(text: str) -> str:
     return _c("31", text)
 
 
+def columns() -> int:
+    """How wide the terminal is, or 100 when it will not say."""
+    import shutil
+
+    return max(40, shutil.get_terminal_size((100, 24)).columns)
+
+
+def width(text: str) -> int:
+    """Columns a string takes: a Hangul syllable or a CJK character takes two."""
+    import unicodedata
+
+    return sum(0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+               for ch in text)
+
+
+def clip(text: str, cols: int) -> str:
+    """`text` cut to fit `cols` columns, ending in … when anything was cut.
+
+    A line the terminal wraps is two lines to read and one to have written; a
+    line for a tool call is a label, and a label is cut, not wrapped.
+    """
+    if width(text) <= cols:
+        return text
+    import unicodedata
+
+    out, used = [], 0
+    for ch in text:
+        w = 0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        if used + w > cols - 1:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out).rstrip() + "…"
+
+
 def banner(name: str, project_id: str, plan_summary: str, model: str) -> str:
     return "\n".join([
         bold(f"scivo · {name}"),
