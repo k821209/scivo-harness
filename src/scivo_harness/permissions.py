@@ -91,6 +91,19 @@ def _read_answer(reply: str, options: list[dict], multi: bool) -> Any:
     return [reply] if multi else reply
 
 
+def _for_tool(answers: dict[str, Any]) -> dict[str, Any]:
+    """Answers in the shape the question tool declares: one string per question.
+
+    Several choices are a list everywhere on this side — the terminal's
+    numbers, the page's card — and the tool's schema says `string`. The CLI
+    this was read against joins a list with ", " itself and then checks each
+    part against the options; joined here, the same answer is also what a CLI
+    that does not do that expects.
+    """
+    return {question: ", ".join(str(part) for part in value) if isinstance(value, (list, tuple)) else value
+            for question, value in answers.items()}
+
+
 async def _answers_from_keys(watcher, questions: list[dict], answers: dict[str, Any]) -> dict[str, Any]:
     """The same questions, answered at the terminal while the page shows the card.
 
@@ -240,7 +253,7 @@ class Approvals:
                 print(ui.dim("  (skipped on the page — the model is told nobody answered)\n"))
                 return PermissionResultAllow(updated_input=payload)
             print(ui.dim("  answered here\n" if page is typed else "  answered on the page\n"))
-            return PermissionResultAllow(updated_input={**payload, "answers": page})
+            return PermissionResultAllow(updated_input={**payload, "answers": _for_tool(page)})
         answers: dict[str, Any] = {}
         for item in questions:
             if not isinstance(item, dict):
@@ -266,7 +279,7 @@ class Approvals:
             print(ui.dim("  (skipped — the model is told nobody answered)\n"))
             return PermissionResultAllow(updated_input=payload)
         print()
-        return PermissionResultAllow(updated_input={**payload, "answers": answers})
+        return PermissionResultAllow(updated_input={**payload, "answers": _for_tool(answers)})
 
     async def _hold(self, tool_name: str, payload: dict[str, Any], reason: str):
         """A guardrail asked. The prompt used to read like every other one:

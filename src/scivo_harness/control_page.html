@@ -424,7 +424,51 @@
       const label = document.createElement("div"); label.className = "sc-detail";
       label.textContent = (q.header ? "[" + q.header + "] " : "") + q.question;
       box.append(label);
-      if (ev.state === "pending") {
+      if (ev.state === "pending" && q.multiSelect) {
+        // A question that takes several answers. Every option used to be a
+        // button that answered on the first tap, whatever the question said,
+        // so the first choice tapped was the whole answer (user, 2026-11-29:
+        // "복수 선택 기능이 지원 안되는거 같네?"). Here a tap chooses or
+        // un-chooses, and Done sends what is chosen — as a list, in the order
+        // the options are listed, which is how the terminal sends it.
+        const hint = document.createElement("div"); hint.className = "sc-via";
+        hint.textContent = "Choose any that apply, then Done.";
+        const row = document.createElement("div"); row.className = "sc-btns";
+        const chosen = new Set();
+        const done = document.createElement("button"); done.className = "sc-btn primary";
+        const input = document.createElement("input"); input.type = "text";
+        const count = () => { done.textContent = chosen.size ? "Done (" + chosen.size + " chosen)" : "Done"; done.disabled = !chosen.size; };
+        const buttons = (q.options || []).map((o) => {
+          const b = document.createElement("button"); b.className = "sc-btn";
+          const text = o.label + (o.description ? "  — " + o.description : "");
+          const draw = () => { const on = chosen.has(o.label); b.textContent = (on ? "☑ " : "☐ ") + text; b.setAttribute("aria-pressed", on ? "true" : "false"); b.classList.toggle("chosen", on); };
+          b.style.whiteSpace = "normal"; b.style.textAlign = "left";
+          b.onclick = () => { if (chosen.has(o.label)) chosen.delete(o.label); else chosen.add(o.label); draw(); count(); };
+          draw(); row.append(b);
+          return b;
+        });
+        const send = () => {
+          const own = input.value.trim();
+          const picked = (q.options || []).map((o) => o.label).filter((label) => chosen.has(label));
+          const all = own ? picked.concat([own]) : picked;
+          if (!all.length) return;
+          box.classList.add("answered");
+          box.querySelectorAll("button, input").forEach((el) => { el.disabled = true; });
+          const line = document.createElement("div"); line.className = "sc-decided"; line.textContent = "✓ " + all.join(", ");
+          box.append(line);
+          submitQuestionAnswer(ev, qi, all, box);
+        };
+        done.onclick = send;
+        input.className = "sc-question-text"; input.placeholder = "or add your own words, then Enter";
+        input.style.marginTop = "6px"; input.style.width = "100%";
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (input.value.trim() || chosen.size)) { e.preventDefault(); send(); } });
+        const skip = document.createElement("button"); skip.className = "sc-btn danger";
+        skip.textContent = "skip this question";
+        skip.onclick = () => { markChosen(box, skip, "skipped"); submitQuestionAnswer(ev, qi, null, box); };
+        const foot = document.createElement("div"); foot.className = "sc-btns"; foot.append(done, skip);
+        count();
+        box.append(hint, row, input, foot);
+      } else if (ev.state === "pending") {
         const row = document.createElement("div"); row.className = "sc-btns";
         (q.options || []).forEach((o) => {
           const b = document.createElement("button"); b.className = "sc-btn primary";
@@ -529,7 +573,7 @@
         .catch((e) => {
           // Same as a failed approval: the row must come back, or the harness
           // waits on an answer nobody can give.
-          rows.forEach((r) => { r.classList.remove("answered"); r.querySelectorAll("button, input").forEach((el) => { el.disabled = false; el.classList.remove("chosen"); }); r.querySelectorAll(".sc-decided").forEach((d) => d.remove()); });
+          rows.forEach((r) => { r.classList.remove("answered"); r.querySelectorAll("button, input").forEach((el) => { el.disabled = false; if (!el.hasAttribute("aria-pressed")) el.classList.remove("chosen"); }); r.querySelectorAll(".sc-decided").forEach((d) => d.remove()); });
           questionDrafts.set(ev.rid, draft);
           alert("Not sent: " + e.message);
         });

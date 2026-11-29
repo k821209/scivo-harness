@@ -380,3 +380,39 @@ def test_enter_alone_does_not_approve_a_call_when_the_page_is_on(monkeypatch):
         return await k, result
     still, result = _run(main())
     assert still is True and type(result).__name__ == "PermissionResultDeny"
+
+
+# ── several answers to one question ─────────────────────────────────────────
+#
+# The user, 2026-11-29: "askquestion 에서 복수 선택 기능이 지원 안되는거 같네?"
+# On the page it was not: every option answered on the first tap (see
+# tests/browser/multiselect.spec.mjs). This is the other end — what the tool
+# is handed when several were chosen.
+
+MULTI = {"questions": [{"question": "Which checks?", "header": "Checks", "multiSelect": True,
+                        "options": [{"label": "Lint"}, {"label": "Unit tests"}, {"label": "Browser tests"}]}]}
+
+
+def test_several_choices_from_the_page_reach_the_tool_as_one_string(monkeypatch, capsys):
+    async def main():
+        a = _approvals(monkeypatch, None)
+        asyncio.ensure_future(_soon(lambda: a.remote.future.set_result({"Which checks?": ["Lint", "Browser tests"]}), 0.02))
+        return await a("AskUserQuestion", MULTI, None)
+    result = _run(main())
+    # The tool's schema says string; its own CLI joins a list this way.
+    assert result.updated_input["answers"] == {"Which checks?": "Lint, Browser tests"}
+
+
+def test_several_numbers_typed_in_the_terminal_do_too(monkeypatch, capsys):
+    async def main():
+        w = _watcher()
+        a = _approvals(monkeypatch, w)
+        asyncio.ensure_future(_soon(lambda: w._feed(b"1, 3\r"), 0.02))
+        return await a("AskUserQuestion", MULTI, None)
+    result = _run(main())
+    assert result.updated_input["answers"] == {"Which checks?": "Lint, Browser tests"}
+    assert "numbers, comma-separated" in ANSI.sub("", capsys.readouterr().out)
+
+
+def test_a_single_answer_is_handed_over_as_it_was():
+    assert permissions._for_tool({"Q": "A", "R": ["x"], "S": ["a", "b"]}) == {"Q": "A", "R": "x", "S": "a, b"}
