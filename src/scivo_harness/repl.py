@@ -401,6 +401,11 @@ class Repl:
     def _on_stream(self, event: StreamEvent) -> None:
         self._mark_output()
         raw = event.event or {}
+        if raw.get("type") == "message_start":
+            # A new reply from the model. What was streamed for the one
+            # before has been matched by now, or never will be.
+            self._streamed = ""
+            return
         if raw.get("type") != "content_block_delta":
             return
         delta = raw.get("delta") or {}
@@ -455,11 +460,17 @@ class Repl:
         self._mark_output()
         for block in message.content:
             if isinstance(block, TextBlock):
-                # Already printed as deltas unless partial streaming was absent.
-                if block.text.strip() and block.text not in self._streamed:
-                    print(block.text, end="", flush=True)
-                    if self.control:
-                        self.control.delta(block.text)
+                if not block.text.strip():
+                    continue
+                if block.text in self._streamed:
+                    # Already printed as deltas. Taken out of what was
+                    # streamed, so the same words said again are shown again.
+                    self._streamed = self._streamed.replace(block.text, "", 1)
+                    continue
+                # Partial streaming was absent, or this block had no deltas.
+                print(block.text, end="", flush=True)
+                if self.control:
+                    self.control.delta(block.text)
             elif isinstance(block, ThinkingBlock):
                 continue
             elif isinstance(block, ToolUseBlock):
@@ -487,7 +498,12 @@ class Repl:
                         section=str(args.get("key") or args.get("section") or ""),
                         block_id=str(args.get("block_id") or "") or None,
                         tool=label)
-        self._streamed = ""
+        # `_streamed` is NOT emptied here. It was, and a message that carried
+        # no text — a thinking block, a tool call — arriving between the
+        # deltas and the message with the text cost that text its match: the
+        # whole reply was printed a second time (a local reasoning model whose
+        # server closes its blocks together at the end, 2026-11-29). A new
+        # reply empties it, in `_on_stream`.
         if self.control:
             self.control.end_assistant()
 
