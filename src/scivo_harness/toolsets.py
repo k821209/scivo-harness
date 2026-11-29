@@ -86,6 +86,15 @@ PRESCRIBED = (
     "list_servers", "get_server", "add_server", "update_server", "add_server_env",
 )
 
+# The tools the BRIEFING sends every session to (preflight.pipelines_section:
+# "`get_pipeline(name)` BEFORE running or writing anything"). Carried by every
+# profile and every model for the same reason as PRESCRIBED: the briefing is
+# in front of every session, and under `full` or `video` a local model had no
+# pipeline tool at all — it was told to call what it did not have (user,
+# 2026-11-29: "Gemma4같은 로컬 모델도 알아볼 수 있게 되야함"). A Claude
+# session on `--profile video` was in the same place. Both are reads.
+BRIEFED = ("get_pipeline", "list_pipelines")
+
 READ_ONLY_PREFIXES = (
     "list_", "get_", "read_", "search_", "count_", "check_", "verify_",
     "preview_", "diff_", "compare_", "lint_", "validate_", "scan_", "poll_",
@@ -297,7 +306,7 @@ def plan(all_tools: list[str], profile: str = "full", read_only: bool = False) -
                         profile=profile, read_only_session=read_only)
     kept, dropped = [], []
     for name in all_tools:
-        keep = (name in ALWAYS or name in PRESCRIBED
+        keep = (name in ALWAYS or name in PRESCRIBED or name in BRIEFED
                 or _domain_of(name) in wanted or group_of(name) in wanted
                 or _domain_of(name) == "core"
                 or bool(wanted & set(ALSO.get(name, ()))))

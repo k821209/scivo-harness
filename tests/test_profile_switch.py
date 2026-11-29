@@ -468,21 +468,24 @@ def test_the_listing_says_how_to_add(monkeypatch):
 def test_tools_with_a_word_says_whether_the_tool_is_here_and_what_loads_it(monkeypatch):
     stub = _repl(monkeypatch, profile="video", local=True, lean=True, TOOLS=REAL)
     said = ANSI.sub("", "\n".join(stub._find_tools("pipeline")))
-    assert said.count("/profile +pipeline") == 11, said
-    assert "list_pipelines  not loaded — /profile +pipeline" in said
+    # Nine of the eleven: the two reads the briefing sends every session to
+    # are here whatever the profile (toolsets.BRIEFED).
+    assert said.count("/profile +pipeline") == 9, said
+    assert "register_pipeline_version  not loaded — /profile +pipeline" in said
+    assert "list_pipelines  loaded" in said and "get_pipeline  loaded" in said
     here = ANSI.sub("", "\n".join(stub._find_tools("add_video")))
     assert "add_video  loaded" in here
     far = ANSI.sub("", "\n".join(stub._find_tools("update_table")))
     assert "update_table  not loaded — /profile +figures" in far
     assert "no scivo tool" in ANSI.sub("", "\n".join(stub._find_tools("zebra")))
     # The prefix a model writes is not part of the name.
-    prefixed = ANSI.sub("", "\n".join(stub._find_tools("mcp__scivo__list_pipelines")))
-    assert "list_pipelines  not loaded — /profile +pipeline" in prefixed
+    prefixed = ANSI.sub("", "\n".join(stub._find_tools("mcp__scivo__list_pipeline_versions")))
+    assert "list_pipeline_versions  not loaded — /profile +pipeline" in prefixed
 
 
 def test_tools_with_a_word_on_a_claude_model_names_the_profile_too(monkeypatch):
     stub = _repl(monkeypatch, profile="video", TOOLS=REAL)
-    said = ANSI.sub("", "\n".join(stub._find_tools("list_pipelines")))
+    said = ANSI.sub("", "\n".join(stub._find_tools("register_pipeline_version")))
     assert "not loaded — /profile +pipeline" in said
     table = ANSI.sub("", "\n".join(stub._find_tools("update_table")))
     assert "not loaded — /profile +figures" in table, "the smallest profile, on either model"
@@ -507,7 +510,7 @@ def test_the_slash_tools_reply_reaches_the_page(monkeypatch):
     stub.said.clear()
     assert Repl._local(stub, "/tools") is True
     said = _text(stub)
-    assert "/profile +pipeline  adds 11" in said and "/tools <word>" in said
+    assert "/profile +pipeline  adds 9" in said and "/tools <word>" in said
     assert "/profile +figures  adds" in said and "on a Claude model only" not in said
 
 

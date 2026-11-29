@@ -88,6 +88,8 @@ LOCAL_SCIVO_TOOLS = (
     # Every tool a guardrail message sends the model to. A block that says "use
     # submit_remote_job" in a session without it is a dead end.
     *toolsets.PRESCRIBED,
+    # And every tool the briefing sends it to — the same dead end otherwise.
+    *toolsets.BRIEFED,
 )
 
 # Everything else comes in by domain, and only when asked for: `--profile

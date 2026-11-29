@@ -24,6 +24,9 @@ from scivo_harness import session, toolsets
 REAL = tuple((pathlib.Path(__file__).parent / "data" / "scivo_tools_2026-11-15.txt")
              .read_text().split())
 PIPELINE = {name for name in REAL if "pipeline" in name}
+# The two the briefing sends every session to are carried by every session
+# (toolsets.BRIEFED, 2026-11-29); the other nine come with the profile.
+BRIEFED = set(toolsets.BRIEFED)
 
 
 def local(profile: str) -> toolsets.ToolPlan:
@@ -38,13 +41,13 @@ def test_the_list_is_the_servers():
 
 def test_a_local_session_can_load_the_pipeline_tools():
     assert PIPELINE <= set(local("pipeline").kept)
-    assert not PIPELINE & set(local("full").kept), "full is still the core alone"
+    assert PIPELINE & set(local("full").kept) == BRIEFED, "full is the core, and the two reads the briefing names"
 
 
 def test_a_cloud_session_lost_nothing_by_the_split():
     for profile in ("full", "paper", "analysis"):
         assert PIPELINE <= set(toolsets.plan(list(REAL), profile).kept), profile
-    assert not PIPELINE & set(toolsets.plan(list(REAL), "video").kept)
+    assert PIPELINE & set(toolsets.plan(list(REAL), "video").kept) == BRIEFED
     # One tool fewer than the server has: `wait_for_responses` is the harness's own.
     assert len(toolsets.plan(list(REAL), "full").kept) == len(REAL) - len(toolsets.HARNESS_ONLY)
 
@@ -90,7 +93,8 @@ def test_every_profile_a_local_session_is_offered_adds_something():
     for profile, names in offered.items():
         added = set(local(f"full+{profile}").kept) - core
         assert added and set(names) <= added, profile
-    assert "pipeline" in offered and "list_pipelines" in offered["pipeline"]
+    assert "pipeline" in offered and "register_pipeline_version" in offered["pipeline"]
+    assert not BRIEFED & set(offered["pipeline"]), "what is already here is not offered"
     assert "analysis" in offered and "video" in offered
 
 
@@ -101,7 +105,7 @@ def test_each_absent_tool_is_filed_once_under_the_smallest_profile_that_loads_it
     assert not set(filed) & set(kit.kept)
     assert set(filed) | set(kit.kept) | set(kit.unreachable) == set(REAL) - set(toolsets.HARNESS_ONLY)
     where = {name: profile for profile, names in kit.offers for name in names}
-    assert where["list_pipelines"] == "pipeline", "not `analysis`, which carries 50 more"
+    assert where["list_pipeline_versions"] == "pipeline", "not `analysis`, which carries 50 more"
     assert where["add_slide"] == "deck"
 
 
@@ -174,7 +178,7 @@ def test_a_read_only_local_session_is_not_offered_tools_that_write():
     session is a command that would not deliver it."""
     kit = session.kit_plan(toolsets.plan(list(REAL), "video", read_only=True), REAL, True)
     offered = {name for _, names in kit.offers for name in names}
-    assert "list_pipelines" in offered
+    assert "list_pipeline_versions" in offered
     assert "register_pipeline" not in offered and "launch_local_job" not in offered
     assert all(toolsets.is_read_only(name) for name in offered)
 

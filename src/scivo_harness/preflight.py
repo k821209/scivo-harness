@@ -321,8 +321,10 @@ def pipelines_section(identity: dict[str, Any]) -> list[str]:
     out.append(
         "When a request is something one of these produces, `get_pipeline(name)` "
         "BEFORE running or writing anything — it is the procedure: steps, formats, "
-        "parameters and what went wrong before. Then pass `pipeline=name` to the "
-        "run tool so the run says which version made it.")
+        "parameters and what went wrong before. Its reply starts with `paths`: read "
+        "`paths.note` first — it names the files the steps point at that are MISSING "
+        "on this machine, and the ones nobody looked for. Then pass `pipeline=name` "
+        "to the run tool so the run says which version made it.")
     out.append("")
     for row in rows:
         version = (f" · v{_get(row, 'latest_version')}" if _get(row, "latest_version")
