@@ -213,6 +213,11 @@ async def _doctor(args) -> int:
     print(f"provider    {provider.name} → {provider.base_url or 'api.anthropic.com'}"
           f"   {ui.dim(args.provider_reason)}")
     print(f"auth        {auth_source(provider)}")
+    from .providers import misrouted
+    broken = misrouted(provider, args.model or provider.model,
+                       api_billing=bool(getattr(args, "api_billing", False)))
+    if broken:
+        print(ui.red(f"model       {broken}"))
     from .providers import routing_note
     stray = routing_note(provider, api_billing=bool(getattr(args, "api_billing", False)))
     if stray:
@@ -617,6 +622,12 @@ async def _providers(args) -> int:
         if provider.note:
             print(ui.dim(f"     {provider.note}"))
         print(ui.dim(f"     from {provider.source}"))
+        # An entry that cannot work is said where entries are read, not at
+        # the first turn of the session that picks it.
+        from .providers import misrouted
+        broken = misrouted(provider, provider.model)
+        if broken:
+            print(ui.red(f"     ! {broken}"))
     if len(providers) > 1:
         print(ui.dim("\n  * = what this project uses.  Change it: scivo providers use <name>"))
     if len(providers) == 1:

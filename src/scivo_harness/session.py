@@ -395,6 +395,13 @@ async def build(
 ) -> Session:
     chosen = provider if isinstance(provider, Provider) else get_provider(provider)
     model = model or chosen.model or DEFAULT_MODEL
+    # Before anything is started: a model only a local server answers to, on
+    # a provider that goes to Anthropic, fails at the first turn in words
+    # that do not say why.
+    from .providers import ProviderError, misrouted
+    why = misrouted(chosen, model, api_billing=api_billing)
+    if why:
+        raise ProviderError(why)
 
     briefing, tool_names, guide = await survey(config, with_guide=with_guide)
     # What the session before this one left, if it did not end: read here so

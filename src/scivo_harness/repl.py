@@ -1735,7 +1735,13 @@ class Repl:
         # then reached a model with nothing to continue, which searched the
         # disk for it through 127 tool calls (msja, 2026-11-14).
         from . import sessions as session_log
-        from .providers import ProviderError, prepare
+        from .providers import ProviderError, misrouted, prepare
+
+        why = misrouted(target, model)
+        if why:
+            self._say(ui.red(f"\n  {why}")
+                      + ui.dim(f"\n  still on {provider.name} ({self.session.model})\n"))
+            return
 
         same_history = bool(
             self.session_id and target.has_endpoint

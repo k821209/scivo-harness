@@ -642,6 +642,57 @@ def prepare(provider: Provider, timeout: float = 30.0, *, api_billing: bool = Fa
         note += " It still refuses after reordering — check the server."
     return Endpoint(env, note, stop)
 
+# Names Claude Code itself turns into a model. Kept short on purpose: this is
+# only consulted to avoid refusing something that IS Anthropic's.
+_CLI_ALIASES = frozenset({"default", "best", "opus", "sonnet", "haiku", "fable", "opusplan"})
+
+
+def _anthropic_would_know(model: str) -> bool:
+    name = model.strip().lower().split("[", 1)[0]          # `opus[1m]`
+    if "claude" in name or name in _CLI_ALIASES:
+        return True
+    from .session import CLAUDE_MODELS                     # the harness's own aliases
+    return name in CLAUDE_MODELS
+
+
+def misrouted(provider: Provider, model: str | None, *, api_billing: bool = False) -> str | None:
+    """Why this model cannot be asked of this provider, or None.
+
+    A provider without `base_url` sends its turns to Anthropic. Two ways a
+    model that only a local server answers to ends up on one, both seen as the
+    same thing from the chair: thirteen seconds of "working", then Claude
+    Code's "There's an issue with the selected model (gpu8192)" over a footer
+    reading "claude.ai · on your plan" (user, 2026-11-29). Neither names the
+    file or the line that is missing, so this does, before the turn.
+
+    Only what is certain is refused. A name this file has never heard of, on
+    the built-in provider, may be a model newer than this file; an entry that
+    routes through its own `env` table, or a session told to follow the
+    shell's (`--api-billing`), goes where that says and is not judged here.
+    """
+    if not model or provider.has_endpoint or api_billing:
+        return None
+    if any(provider.env.get(var) for var in ROUTING_VARS):
+        return None
+    if _anthropic_would_know(model):
+        return None
+    if provider.name != BUILTIN_NAME:
+        where = f" in {provider.source}" if provider.source and provider.source != "built-in" else ""
+        return (f"provider '{provider.name}'{where} has no `base_url`, so its turns would go to "
+                f"Anthropic — which has no model called {model!r}. Add the server's address to "
+                f"that entry (base_url = \"http://127.0.0.1:<port>\"); a key written under a "
+                f"`[{provider.name}.env]` heading belongs to that table, not to the entry.")
+    try:
+        configured = load_all()
+    except ProviderError:
+        return None
+    if model in configured:
+        return (f"{model!r} is a provider, not a model: `--model` names a model of the provider "
+                f"in use, which is Anthropic here. Start on it with `--provider {model}`, or "
+                f"switch inside a session with `/model {model}`.")
+    return None
+
+
 def providers_for_model(model: str) -> list[str]:
     """Every configured provider that serves this model name.
 
