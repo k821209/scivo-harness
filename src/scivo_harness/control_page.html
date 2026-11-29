@@ -112,6 +112,11 @@
   .sc-tool { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); padding: 0 4px; white-space: pre-wrap; word-break: break-all; }
   .sc-tool b { color: var(--ink); font-weight: 600; }
   .sc-status { font-size: 13px; color: var(--muted); text-align: center; }
+  .sc-video { margin: 6px 0; max-width: 100%; }
+  .sc-video video { display: block; max-width: 100%; max-height: 70vh; border-radius: 8px; background: #000; }
+  .sc-video-cap, .sc-video-note { font-size: 12px; color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
+  .sc-video-note { border: 1px dashed var(--line, rgba(128,128,128,.4)); border-radius: 8px; padding: 10px 12px; margin-top: 0; }
+  .sc-video-note.error { color: var(--warn); border-color: var(--warn); }
   .sc-status.warn { color: var(--warn); } .sc-status.error { color: var(--err); }
   .sc-unread { align-self: stretch; border: 1px solid var(--warn); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
   .sc-unread-lead { font-size: 13px; color: var(--warn); }
@@ -269,6 +274,52 @@
     });
   }
 
+  // ----------------------------------------------------------------- video
+  // A local video the session referred to. A picture arrives inside the
+  // message, as a data URL; a video is uploaded under this page and the
+  // message says where: an image reference whose address is
+  // `#scivo-video:<path>` — or `#scivo-video-pending:<n>` while it uploads.
+  // The host turns the path into a URL the browser can stream
+  // (`scivo.mediaUrl`), which carries a token: it goes into the player and
+  // nowhere else.
+  const MEDIA = new Map();          // path -> Promise<url>; asked once per page
+  function mountVideos(target) {
+    for (const img of [...target.querySelectorAll('img[src^="#scivo-video"]')]) {
+      const src = img.getAttribute("src") || "", caption = img.getAttribute("alt") || "video";
+      const box = document.createElement("div"); box.className = "sc-video";
+      const note = document.createElement("div"); note.className = "sc-video-note";
+      box.append(note);
+      const failed = (text) => { note.className = "sc-video-note error"; note.textContent = text; box.replaceChildren(note); };
+      if (src.startsWith("#scivo-video-pending:")) {
+        note.textContent = "uploading video — " + caption + " …";
+      } else if (typeof C.mediaUrl !== "function") {
+        // The dashboard this page sits in was loaded before it could do this.
+        failed("video: " + caption + " — reload the dashboard to play it");
+      } else {
+        const path = src.slice("#scivo-video:".length);
+        note.textContent = "loading video — " + caption;
+        if (!MEDIA.has(path)) MEDIA.set(path, Promise.resolve().then(() => C.mediaUrl(path)));
+        MEDIA.get(path).then((url) => {
+          const video = document.createElement("video");
+          video.controls = true; video.playsInline = true; video.preload = "metadata";
+          video.setAttribute("playsinline", "");
+          const cap = document.createElement("div"); cap.className = "sc-video-cap"; cap.textContent = caption;
+          const stick = atBottom();
+          video.addEventListener("loadedmetadata", () => { if (stick) log.scrollTop = log.scrollHeight; }, { once: true });
+          video.addEventListener("error", () => failed("this browser cannot play " + caption), { once: true });
+          video.src = url;
+          box.replaceChildren(video, cap);
+        }, (e) => {
+          MEDIA.delete(path);         // so the next draw of the message asks again
+          failed("video not available: " + caption + " — " + ((e && e.message) || e));
+        });
+      }
+      // marked puts a lone image in a <p>, and a block cannot sit in one.
+      const p = img.parentElement;
+      if (p && p.tagName === "P" && p.childNodes.length === 1) p.replaceWith(box); else img.replaceWith(box);
+    }
+  }
+
   function atBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
 
   // What was typed here for a session that never read it — it had stopped —
@@ -320,6 +371,7 @@
       case "assistant":
         el.className = "sc-assistant sc-md" + (ev.done ? "" : " streaming");
         renderMarkdown(el, ev.text);
+        mountVideos(el);
         break;
       case "tool":
         el.className = "sc-tool";

@@ -27,7 +27,7 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "manuscript", "export", "submission", "requirement", "journal", "author",
         "affiliation", "supplementary", "doi", "works",
         "finding", "anchor", "legend", "image", "publication", "passcode",
-        "publish_page", "page_data", "stud",
+        "publish_page", "page_data", "page_media", "stud",
     ),
     # A domain of its own: uploading a reference image, a clip, a briefing
     # document is what materials are for, so a video or a deck session needs
@@ -56,7 +56,7 @@ DOMAINS: dict[str, tuple[str, ...]] = {
 # unchanged, so a Claude session's `paper`, `writing` and `full` are exactly
 # what they were.
 PAPER_GROUPS: dict[str, tuple[str, ...]] = {
-    "study": ("stud", "publication", "passcode", "publish_page", "page_data", "question"),
+    "study": ("stud", "publication", "passcode", "publish_page", "page_data", "page_media", "question"),
     "review": ("review", "comment", "anchor", "triage"),
     "references": ("reference", "citation", "doi", "works", "finding", "csl", "taxa"),
     "figures": ("figure", "table", "legend", "image", "supplementary"),

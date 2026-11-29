@@ -87,6 +87,11 @@ if you need it after a compaction.
   the same line verbatim. When the user asks "보여줘" / "show
   me" for an image the tools produced, use the markdown link — do not
   describe the pixels in prose. Absolute paths only; PNG, JPG, GIF, WEBP, SVG.
+- **Show a local video the same way: `![](/absolute/path.mp4)`.** The web
+  view uploads it and plays it where you wrote it (MP4, M4V, WEBM, MOV; up
+  to 300 MB a file — it says "uploading" until it is there, and says why if
+  it could not be shown). The terminal shows the line as written. The file
+  must be under the project or a directory the session was started with.
 - **Show HTML by fencing it as a ```html block.** The web view mounts it in a
   sandboxed iframe with scripts off. Useful for a small chart, a coloured
   matrix, a comparison table.
@@ -170,7 +175,7 @@ LOCAL_GUIDE = """
 - Before a long or expensive step (a render, a remote job, a bulk rewrite),
   say what you are about to do and stop for the user's go-ahead. Do not
   poll for it; end your turn.
-- Show an image with `![](/absolute/path.png)`; tables as markdown tables.
+- Show an image or an .mp4 with `![](/absolute/path)`; tables as markdown tables.
 - Write non-English prose natively — never English then translated.
 - Do not invent numbers, DOIs, file paths or tool results. If a tool
   errored, say so with the error text.

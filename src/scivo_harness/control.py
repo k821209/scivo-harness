@@ -55,6 +55,19 @@ UNREAD_MAX = 20
 UNREAD_TEXT = 20_000
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
+# A video is not shrunk into the conversation's document the way a picture is
+# — that document holds one megabyte. It is uploaded under the session's page
+# (`put_page_media`) and the reply is rewritten to say where it is; the page
+# asks its host for a URL to stream it from. These are the kinds a browser's
+# own player takes, and the size at which a mistake is stopped.
+VIDEO_TYPES = frozenset({".mp4", ".m4v", ".webm", ".mov"})
+MAX_VIDEO_BYTES = 300 * 1024 * 1024
+VIDEO_UPLOAD_TIMEOUT = 900.0
+# What the reply says in place of the local path: an image reference whose
+# address begins with `#`, which the page turns into a note or a player and
+# anything else renders as an image that is not there.
+VIDEO_PENDING = "#scivo-video-pending:"
+VIDEO_READY = "#scivo-video:"
 # Steps tried in order until one fits the cap. A single 1400 px pass was the
 # whole ladder, so anything that did not fit after it was dropped.
 SHRINK_LADDER = ((1400, 85), (1100, 80), (900, 75), (700, 70))
@@ -181,6 +194,79 @@ def _inline_local_images(text: str, project_root: Path,
         return uri
 
     return _MD_IMG.sub(sub, text)
+
+
+def _stage_local_videos(text: str, project_root: Path, extra_roots: tuple[str, ...],
+                        token) -> tuple[str, list[dict[str, Any]]]:
+    """Find `![alt](local.mp4)` and put an "uploading" marker in its place.
+
+    Returns the text and what to upload: `{marker, path, original, name,
+    caption, size}` for each reference, in order. The rule for which files may
+    go is the one for pictures: under the project or a directory the user
+    added with `--add-dir`, after links are resolved. The reference is model
+    text and the upload asks nobody — a path outside those is left as it was
+    written. A file over the limit keeps its reference and says so.
+    """
+    global _MD_IMG
+    if _MD_IMG is None:
+        import re
+        _MD_IMG = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+    if "![" not in text:
+        return text, []
+    roots = []
+    for candidate in (project_root, *extra_roots):
+        try:
+            roots.append(Path(candidate).expanduser().resolve())
+        except (OSError, ValueError):
+            continue
+    staged: list[dict[str, Any]] = []
+
+    def sub(match):
+        alt, ref = match.group(1), match.group(2).strip()
+        if "://" in ref or ref.startswith("data:") or ref.startswith("#"):
+            return match.group(0)
+        try:
+            path = Path(ref).expanduser()
+            if not path.is_absolute():
+                path = project_root / path
+            path = path.resolve()
+        except (OSError, ValueError):
+            return match.group(0)
+        if path.suffix.lower() not in VIDEO_TYPES:
+            return match.group(0)
+        if not any(_within(path, root) for root in roots) or not path.is_file():
+            return match.group(0)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return match.group(0)
+        if size > MAX_VIDEO_BYTES:
+            return (f"{match.group(0)}\n\n_[{path.name}: {_megabytes(size)} — not shown in the "
+                    f"web view: over the {_megabytes(MAX_VIDEO_BYTES)} limit for one video]_")
+        marker = f"{VIDEO_PENDING}{token()}"
+        caption = alt or path.name
+        staged.append({"marker": marker, "path": path, "original": match.group(0),
+                       "name": path.name, "caption": caption, "size": size})
+        return f"![{caption}]({marker})"
+
+    return _MD_IMG.sub(sub, text), staged
+
+
+def _megabytes(size: int) -> str:
+    return f"{size / (1024 * 1024):.0f} MB" if size >= 1024 * 1024 else f"{max(1, round(size / 1024))} KB"
+
+
+_MEDIA_PATH = None         # compiled lazily, once
+
+
+def _media_path(answer: Any) -> str | None:
+    """The place `put_page_media` says the file is, if it is one a page may ask for."""
+    global _MEDIA_PATH
+    if _MEDIA_PATH is None:
+        import re
+        _MEDIA_PATH = re.compile(r"media/[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
+    path = answer.get("path") if isinstance(answer, dict) else None
+    return path if isinstance(path, str) and _MEDIA_PATH.fullmatch(path) else None
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -536,6 +622,11 @@ class Control:
     _focus: dict[str, Any] | None = None
     _focus_dirty: bool = False
     _tasks: list[asyncio.Task] = field(default_factory=list)
+    # Videos being uploaded for the page: one task per reply that named any,
+    # one upload at a time across them, each on a connection of its own.
+    _media_tasks: set = field(default_factory=set)
+    _media_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _video_seq: int = 0
     _assistant: int | None = None
     _approvals: dict[str, _Approval] = field(default_factory=dict)
     _questions_pending: dict[str, _Question] = field(default_factory=dict)
@@ -720,6 +811,7 @@ class Control:
         finally:
             with contextlib.suppress(Exception):
                 self._net.flush()
+            self._cancel_media()
             for task in self._tasks:
                 task.cancel()
             await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -854,6 +946,7 @@ class Control:
         for pending in self._questions_pending.values():
             if not pending.future.done():
                 pending.future.set_result(None)
+        self._cancel_media()
         current = asyncio.current_task()
         tasks, self._tasks = self._tasks, []
         for task in tasks:
@@ -1022,7 +1115,10 @@ class Control:
         accumulated every past session's `log-<sid>-NNNN` forever. Best
         effort: an MCP older than 2026-09-17 has no clear_page_data, and the
         session runs fine without the tidy-up (the page keys on the sid)."""
-        for collection in ("content", "responses"):
+        # "media" last: the videos an earlier session uploaded go with its
+        # log (the records, and with an MCP that has `put_page_media`, the
+        # files), and an MCP that refuses the name has still done the rest.
+        for collection in ("content", "responses", "media"):
             try:
                 await self._call("clear_page_data", pub_id=link.pub_id, collection=collection)
             except Exception:  # noqa: BLE001
@@ -1136,9 +1232,96 @@ class Control:
             event["text"] = _inline_local_images(
                 event["text"], self.config.root, self.extra_roots,
                 room=CHUNK_DOC_BUDGET - self._chunk_bytes(self._assistant // CHUNK))
+            self._stage_videos(self._assistant)
             event["done"] = True
             self._touch(self._assistant)
             self._assistant = None
+
+    # ------------------------------------------------------------------ video
+
+    def _video_token(self) -> str:
+        self._video_seq += 1
+        return f"v{self._video_seq}"
+
+    def _stage_videos(self, index: int) -> None:
+        """Start uploading the local videos a finished reply refers to."""
+        if self.link is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return                      # nothing to run an upload on: the reference stays
+        event = self.events[index]
+        text, staged = _stage_local_videos(event["text"], self.config.root, self.extra_roots,
+                                           self._video_token)
+        event["text"] = text
+        if not staged:
+            return
+        task = loop.create_task(self._upload_videos(index, staged), name="scivo-control-video")
+        self._media_tasks.add(task)
+        task.add_done_callback(self._media_tasks.discard)
+
+    async def _upload_videos(self, index: int, staged: list[dict[str, Any]]) -> None:
+        """Upload each, then write the reply once with where they all are.
+
+        Once, because the page rebuilds a message when its text changes, and a
+        player that had started would start again for every later video."""
+        done: dict[str, Any] = {}             # path -> outcome: one upload per file
+        swaps: list[tuple[str, str]] = []
+        for item in staged:
+            key = str(item["path"])
+            if key not in done:
+                done[key] = await self._put_media(item["path"])
+            outcome = done[key]
+            where = _media_path(outcome.first) if outcome.ok else None
+            if where:
+                swaps.append((f"![{item['caption']}]({item['marker']})",
+                              f"![{item['caption']}]({VIDEO_READY}{where})"))
+                continue
+            why = outcome.error or "the upload answered without saying where the file is"
+            if "put_page_media" in why and "nknown tool" in why:
+                why = ("the Scivo MCP installed here is older than video in the chat — "
+                       "update it (/update) and restart the session")
+            swaps.append((f"![{item['caption']}]({item['marker']})",
+                          f"{item['original']}\n\n_[{item['name']}: {_megabytes(item['size'])} — "
+                          f"not shown in the web view: {why}]_"))
+        event = self.events[index]
+        text = event["text"]
+        for pending, settled in swaps:
+            text = text.replace(pending, settled, 1)
+        event["text"] = text
+        self._touch(index)
+
+    async def _put_media(self, path: Path):
+        """Send one file to the page's storage, on a connection of its own.
+
+        NOT through `_call`: that channel carries one call at a time — the
+        log, the heartbeat, the read of what was typed — and a 200 MB upload
+        on it would stand in front of all three for as long as it took, which
+        from the page is a session that has stopped listening."""
+        from .scivo_mcp import ToolOutcome
+        async with self._media_lock:
+            try:
+                async with connect(self.config) as client:
+                    return await asyncio.wait_for(
+                        client.call("put_page_media", pub_id=self.link.pub_id,
+                                    local_path=str(path)),
+                        timeout=VIDEO_UPLOAD_TIMEOUT)
+            except asyncio.TimeoutError:
+                return ToolOutcome(False, error=f"no answer in {VIDEO_UPLOAD_TIMEOUT / 60:.0f} min")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — said on the page, where the video was
+                return ToolOutcome(False, error=f"{type(exc).__name__}: {exc}")
+
+    async def _media_settled(self) -> None:
+        """Wait for the uploads now running (for a test, or an orderly close)."""
+        while self._media_tasks:
+            await asyncio.gather(*list(self._media_tasks), return_exceptions=True)
+
+    def _cancel_media(self) -> None:
+        for task in list(self._media_tasks):
+            task.cancel()
 
     def tool(self, name: str, detail: str) -> None:
         if self.active:
