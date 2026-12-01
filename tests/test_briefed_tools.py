@@ -81,3 +81,25 @@ def test_the_briefing_says_where_the_verdict_is():
     text = "\n".join(preflight.pipelines_section(
         {"pipelines": {"count": 1, "pipelines": [{"name": "demo", "for": "x", "latest_version": "1"}]}}))
     assert "`paths.note` first" in text and "MISSING" in text
+
+
+# ── GO is a permission, not a job ───────────────────────────────────────────
+#
+# Feedback 3fbf93a83278 (2026-11-30): a local model on this very order read
+# step 5, fetched the start image, and told the user rendering had started.
+# Its reasoning: "`render` is already `true`, the system should be handling
+# the actual heavy lift." Fifteen minutes on: "it must have entered the
+# queue". There is no queue. The step said which rows to generate and never
+# said that the reader is the only thing that generates them.
+
+def test_the_video_order_a_local_model_reads_says_who_renders():
+    from scivo_harness import prompt
+    order = prompt.ORDERS["video"]
+    step = order[order.index("5. **When the user says go**"):order.index("6.")]
+    assert "permission, not a job" in step
+    assert "no queue" in step and "no worker" in step
+    assert "YOU run the generator" in step
+    assert "only after that command is running" in step
+    assert "`next`" in step                       # where the row itself says it
+    # Said BEFORE the instruction it was mistaken for: fetching the start image.
+    assert step.index("YOU run the generator") < step.index("fetch its start image")

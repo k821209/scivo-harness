@@ -224,8 +224,13 @@ ORDERS: dict[str, str] = {
    judges each row and turns GO on. Do not generate anything. Do not poll.
    End your turn.
 5. **When the user says go** (or asks you to check), read
-   `list_video_chunks(video_id)` and generate ONLY the rows whose `render` is
-   true. **Before generating row n, fetch its start image**:
+   `list_video_chunks(video_id)` — each row's `next` says what it needs — and
+   generate ONLY the rows whose `render` is true. **`render: true` is the
+   user's permission, not a job that is running.** Nothing renders a row for
+   you: there is no queue and no worker. YOU run the generator command, and
+   you say "started" only after that command is running. A row with no file
+   that you did not start is not "in progress" — it is not started.
+   **Before generating row n, fetch its start image**:
    `get_video_chunk_image(video_id, n, which="start", dest_dir=…)` → use the
    returned `path` as the first frame. That is the file the user confirmed in
    the tab. Never pick a local PNG by name (b3.png, b3_v2.png — they drift).
