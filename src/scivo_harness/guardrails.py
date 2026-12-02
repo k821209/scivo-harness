@@ -17,6 +17,8 @@ from typing import Any
 
 from claude_agent_sdk import HookMatcher
 
+from .promise import promised
+
 from . import ui
 from .prompt import HANDOFF_ASK
 
@@ -818,6 +820,16 @@ class Guardrails:
         # limit). Set by the session from the provider.
         self.turn_calls = 0
         self.turn_budget: int | None = None
+        # A turn that ends on a promise (promise.py). On for a small local
+        # model only — the session says — and held at most PROMISE_HOLDS times
+        # a turn. `wake_pending()` answers whether something this session is
+        # following will bring it back by itself; `on_hold(sentence)` tells
+        # the person a turn was held.
+        self.promise_guard = False
+        self.promise_holds = 0
+        self.turn_tools = 0          # tool calls asked for this turn, budget or no budget
+        self.wake_pending: Any = None
+        self.on_hold: Any = None
         # The scivo tools this session carries, bare names — None until the
         # session says. A refusal that sends the model to a tool checks here
         # first.
@@ -909,6 +921,63 @@ class Guardrails:
         self.stop_hint = ""
         self.same_result.clear()
         self.turn_calls = 0
+        self.promise_holds = 0
+        self.turn_tools = 0
+
+    async def on_stop(self, payload: Any, tool_use_id: str | None, context: Any) -> dict[str, Any]:
+        """Hold a turn that is ending on a promise nothing will keep.
+
+        Every way of not knowing is a way of letting the turn end: no text to
+        read, a wake check that raised, a model this is not for. A hold makes
+        the model act, so it is only for the case that is plain — a sentence
+        that promises (not one that asks, offers, or reports), from a small
+        local model, with no job being followed that would bring the session
+        back to keep it.
+        """
+        if not self.promise_guard or _switched_off("SCIVO_PROMISE_GUARD"):
+            return {}
+        # Another guard is already ending this turn, in its own words.
+        if self.looping or self.stop_reason:
+            return {}
+        if self.turn_budget and self.turn_calls >= self.turn_budget:
+            return {}
+        if self.promise_holds >= PROMISE_HOLDS:
+            return {}
+        text = payload.get("last_assistant_message") if isinstance(payload, dict) else None
+        if not isinstance(text, str):
+            return {}
+        sentence = promised(text)
+        if not sentence:
+            return {}
+        # The CLI's own account of what is still out (seen in a real Stop
+        # payload, 2026-12-02), then the session's.
+        if payload.get("background_tasks") or payload.get("session_crons"):
+            return {}
+        try:
+            if self.wake_pending is not None and self.wake_pending():
+                return {}
+        except Exception:  # noqa: BLE001 - could not tell: do not hold
+            return {}
+        self.promise_holds += 1
+        self.blocked.append("held: turn ending on a promise")
+        quoted = sentence if len(sentence) <= 160 else sentence[:157] + "…"
+        if self.on_hold is not None:
+            try:
+                self.on_hold(quoted)
+            except Exception:  # noqa: BLE001 - telling the person must not cost the turn
+                pass
+        ran = ("This turn made no tool call, so nothing has been done yet. "
+               if self.turn_tools == 0 else "")
+        return {"decision": "block", "reason": (
+            f"The turn is ending on a promise: \"{quoted}\" {ran}Nothing will bring this session "
+            "back to keep it — no job is being followed, and there is no later turn until the user "
+            "types. The user would read the promise and then nothing.\n"
+            "End the turn one of three ways instead:\n"
+            "1. If the thing is yours to do, do it NOW: call the tool as your next action, with no "
+            "sentence before it. Report after it has run.\n"
+            "2. If you need the user's answer or go-ahead first, ask for exactly that and stop.\n"
+            "3. If it cannot be done, say what stopped you and what is needed.\n"
+            "Do not end on \"I will\", \"wait\", or \"I'll let you know\".")}
 
     def _over_budget(self, name: str, tool_use_id: str | None) -> dict[str, Any] | None:
         """Count one call against the turn's budget. Returns what to answer
@@ -1089,6 +1158,7 @@ class Guardrails:
         """
         name = str(payload.get("tool_name", ""))
         key = _key(payload)
+        self.turn_tools += 1
         budget = self._over_budget(name, tool_use_id)
         if budget is not None and "permissionDecision" in budget.get("hookSpecificOutput", {}):
             return budget
@@ -1336,8 +1406,28 @@ def handoff_enabled() -> bool:
         "off", "0", "no", "false")
 
 
+# How many times one turn may be held for ending on a promise. The second is
+# for a model that answers the first hold with a tool call and then promises
+# again; after that the turn ends as it would have.
+PROMISE_HOLDS = 2
+
+
+def promise_guard_for(provider: Any) -> bool:
+    """Whether turns on this provider are checked for an empty promise: the
+    providers that get the lean session — a small local model. The harness is
+    told which those are (`size`, or an endpoint with none given); it does not
+    guess from an address."""
+    return bool(getattr(provider, "lean_profile", False))
+
+
+def _switched_off(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("off", "0", "no", "false")
+
+
 def build(rails: Guardrails) -> dict[str, list[HookMatcher]]:
     return {
+        # The end of a turn: see Guardrails.on_stop.
+        "Stop": [HookMatcher(hooks=[rails.on_stop])],
         "PreToolUse": [
             # Monitor runs shell too — it is what the Bash nudge recommends for
             # polling — so the same rules read its command.

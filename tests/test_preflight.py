@@ -320,3 +320,77 @@ def test_a_long_description_does_not_take_the_briefing_over():
         {"name": "a", "for": "x" * 2000, "latest_version": "1", "used_here": None}]})
     line = next(l for l in _section(text, PIPES).splitlines() if l.startswith("- `a`"))
     assert len(line) < 260
+
+
+# ─── entries that are switched off, and entries that are one machine ─────────
+# Feedback 877d7bf59165 (2026-12-02): a session told its user that node3 "is
+# not registered" because the registry in its briefing did not list it. It was
+# registered and switched off, and the list is of switched-on entries only.
+# "Not there" and "switched off" looked the same.
+
+def _registry(rows):
+    brief = preflight.Briefing(identity={"project_id": "p"})
+    brief.servers = [r for r in rows if r.get("active", True)]
+    brief.servers_off = [r["alias"] for r in rows if not r.get("active", True)]
+    brief.bound_servers = None
+    return preflight.to_markdown(brief)
+
+
+def test_the_briefing_names_the_entries_that_are_switched_off():
+    out = _registry([{"alias": "a", "host": "10.0.0.1", "cores": 8},
+                     {"alias": "node3", "host": "node3", "active": False},
+                     {"alias": "gm-setup", "host": "1.2.3.4", "active": False}])
+    line = next(l for l in out.splitlines() if "switched off" in l)
+    assert "`node3`" in line and "`gm-setup`" in line and "`a`" not in line
+    assert "update_server" in line and "active=True" in line
+    assert "- `node3`" not in out                       # not listed as a machine to use
+
+
+def test_no_line_about_switched_off_entries_when_there_are_none():
+    assert "switched off" not in _registry([{"alias": "a", "host": "10.0.0.1", "cores": 8}])
+
+
+def test_only_switched_off_entries_is_not_an_empty_registry():
+    out = _registry([{"alias": "node3", "host": "node3", "active": False}])
+    assert "no servers registered" not in out and "`node3`" in out
+
+
+def test_rows_that_are_one_machine_say_so():
+    out = _registry([{"alias": "deevo-219", "host": "deevo-219", "cores": 24, "gpus": 1,
+                      "also_registered_as": ["deevo219"]},
+                     {"alias": "deevo219", "host": "203.255.11.219", "cores": 24, "gpus": 0,
+                      "also_registered_as": ["deevo-219"]}])
+    row = next(l for l in out.splitlines() if l.startswith("- `deevo219`"))
+    assert "same machine as `deevo-219`" in row
+    assert "get_server" in out and "disagree" in out
+
+
+class _RegistryClient:
+    """The MCP as far as the survey needs it: every call answers empty, and
+    `list_servers` answers the way the real one does for its argument."""
+    ROWS = [{"alias": "a", "host": "10.0.0.1", "cores": 8, "active": True},
+            {"alias": "node3", "host": "node3", "cores": 40, "active": False}]
+
+    def __init__(self):
+        self.calls = []
+
+    async def call(self, name, **arguments):
+        from scivo_harness.scivo_mcp import ToolOutcome
+        self.calls.append((name, arguments))
+        if name == "whoami":
+            return ToolOutcome(True, items=[{"project_id": "p", "project_name": "P"}])
+        if name == "list_servers":
+            rows = self.ROWS if arguments.get("active_only") is False else [r for r in self.ROWS if r["active"]]
+            return ToolOutcome(True, items=rows)
+        return ToolOutcome(True, items=[])
+
+
+def test_the_survey_asks_for_every_entry_and_keeps_the_two_kinds_apart():
+    import asyncio, types
+    client = _RegistryClient()
+    brief = asyncio.run(preflight.gather(client, types.SimpleNamespace(expected_project_id="p")))
+    assert ("list_servers", {"active_only": False}) in client.calls
+    assert [s["alias"] for s in brief.servers] == ["a"]
+    assert brief.servers_off == ["node3"]
+    out = preflight.to_markdown(brief)
+    assert "- `a` 10.0.0.1" in out and "- `node3`" not in out and "switched off" in out

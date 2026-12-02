@@ -776,6 +776,39 @@ model class, and the honest reading is "unmeasured", not "fine".
   The short-form guide now says an empty result is an answer; the breaker is
   the backstop. (2026-10-07)
 
+### A turn that ends on a promise is held
+
+To a small local model a sentence to the user is the end of the turn. In two
+sessions, of 195 assistant messages none carried words and a tool call
+together, and of 43 turns one made a call after it had spoken (reported
+2026-12-02). So "잠시만 기다려줘, 바로 확인해 볼게!" is followed by nothing: no
+check, no later message, until the user types "진행 확인". Telling the model to
+"say it, then do it" asks for the one thing it does not do.
+
+So the end of a turn is read (a `Stop` hook). When the session is on a
+provider that gets the lean session, the last thing said is a promise to do
+something or a request to wait, and nothing is still out that would bring the
+session back (a background task, a recorded run being followed), the turn is
+not allowed to end there: the model is told that nothing will keep the
+promise, and to do one of three things — make the tool call now, ask the user
+for what it is waiting on, or say what stopped it. The terminal and the page
+show one line, `held the turn: it was ending on a promise …`.
+
+- A turn that ends by ASKING is left alone, and so is an offer that waits for
+  the user ("say go and I'll set that up", "원하면 해줄게"): holding those
+  would push the model to do what it had just asked permission for.
+- At most twice a turn. A turn another guard is already ending is not held.
+- Not for Claude models or a provider marked `size = "large"`: they do speak
+  and act in one message, and their "I'll report when it finishes" is kept by
+  the wake-ups above.
+- The promise is recognised by its wording (Korean and English), which will
+  miss phrasings nobody listed. What it does not catch: a turn that ran tools
+  and then misreports what they did.
+
+```
+SCIVO_PROMISE_GUARD=off   let such a turn end
+```
+
 ## Design notes
 
 - **Start from the host's prompt, not from scratch.** The system prompt is

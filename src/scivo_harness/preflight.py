@@ -80,6 +80,9 @@ class Briefing:
     decisions: list[Any] = field(default_factory=list)
     papers: list[PaperBrief] = field(default_factory=list)
     servers: list[Any] = field(default_factory=list)
+    # Aliases that are registered and switched off: not machines to use, and
+    # not "unregistered" either.
+    servers_off: list[str] = field(default_factory=list)
     datasets: list[Any] = field(default_factory=list)
     todos: list[Any] = field(default_factory=list)
     # Open questions on study documents, split by who asked: a reader's
@@ -166,7 +169,10 @@ async def gather(client: ScivoClient, config: ScivoConfig) -> Briefing:
         client.call("get_project_memory"),
         client.call("get_project_skills"),
         client.call("list_decisions"),
-        client.call("list_servers"),
+        # Every entry, so that the ones switched off can be NAMED: the default
+        # list leaves them out, and a machine missing from the briefing was
+        # reported to a user as not registered (feedback 877d7bf59165).
+        client.call("list_servers", active_only=False),
         client.call("list_datasets"),
         client.call("list_todos"),
         client.call("list_papers", summary=True),
@@ -180,7 +186,9 @@ async def gather(client: ScivoClient, config: ScivoConfig) -> Briefing:
     brief.memory = _doc_content(memory)
     brief.skills = _doc_content(skills)
     brief.decisions = decisions.items
-    brief.servers = servers.items
+    brief.servers = [s for s in servers.items if _get(s, "active", True) is not False]
+    brief.servers_off = sorted(str(_get(s, "alias")) for s in servers.items
+                               if _get(s, "active", True) is False and _get(s, "alias"))
     brief.datasets = datasets.items
     brief.todos = [t for t in todos.items if str(_get(t, "status", "")) != "done"]
     if workdirs:
@@ -461,6 +469,7 @@ def to_markdown(brief: Briefing) -> str:
                 f"reader — surface them, do not answer your own.")
 
     out += ["", "## Compute registry (the Runs tab's inventory — NOT project memory)", ""]
+    shared = False
     if brief.servers:
         here = brief.bound_servers
         if here is not None:
@@ -482,6 +491,10 @@ def to_markdown(brief: Briefing) -> str:
             workdir = _get(server, "default_workdir")
             if workdir:
                 line += f" · workdir `{workdir}`"
+            twins = _get(server, "also_registered_as") or []
+            if twins:
+                shared = True
+                line += " · same machine as " + ", ".join(f"`{t}`" for t in twins)
             out.append(line)
             note = _get(server, "notes")
             if note and (here is None or alias in here):
@@ -492,7 +505,16 @@ def to_markdown(brief: Briefing) -> str:
                 if len(short) < len(str(note).strip()) and "chars total" not in short:
                     short += f" …[{len(str(note))} chars total]"
                 out.append(f"  - {short}")
-    else:
+        if shared:
+            out += ["", "_Entries marked \"same machine as\" are one machine under several names, and each "
+                        "holds part of what was measured there: `get_server(alias)` shows them together "
+                        "and lists where the records disagree. Correct an entry with `update_server`; do "
+                        "not add another._"]
+    if brief.servers_off:
+        out += ["", "_Registered but switched off — not shown above, and not usable until "
+                    "`update_server(alias, active=True)` (their notes are kept; `get_server(alias)` reads "
+                    "one): " + ", ".join(f"`{a}`" for a in brief.servers_off) + "._"]
+    if not brief.servers and not brief.servers_off:
         out.append("_no servers registered._")
 
     out += ["", "## Datasets", ""]

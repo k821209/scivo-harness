@@ -447,6 +447,10 @@ class Repl:
         # announcement that the task started.
         self._task_calls: dict[str, str] = {}
         self._runs_task: asyncio.Task | None = None
+        # The guard that holds a turn ending on a promise asks here whether
+        # the promise will be kept anyway, and says here when it held one.
+        session.rails.wake_pending = self._wake_pending
+        session.rails.on_hold = self._on_promise_hold
         self._runs_since: str | None = None
         # Where this session filed its runs, so the watch reads those and
         # not the whole project — see _note_run_home.
@@ -1927,6 +1931,7 @@ class Repl:
         self.session.model = model
         self.session_id = carry
         self.session.rails.turn_budget = target.turn_budget
+        self.session.rails.promise_guard = guardrails.promise_guard_for(target)
         if carry:
             self._note_provider()
         if self.control:
@@ -2256,6 +2261,23 @@ class Repl:
                       + ui.dim(", ".join(gone[:10]) + (" …" if len(gone) > 10 else "") + "\n"))
 
     # ---------------------------------------------------------- permissions
+
+    def _wake_pending(self) -> bool:
+        """Is something this session started still out, so that it will be
+        brought back without anyone typing? A background task the CLI said
+        began and has not reported; or a recorded run the watcher is still
+        following. With either, "I'll tell you when it finishes" is a promise
+        the harness keeps."""
+        watching = self._runs_task is not None and not self._runs_task.done()
+        return bool(self._task_calls) or watching
+
+    def _on_promise_hold(self, sentence: str) -> None:
+        line = f"held the turn: it was ending on a promise with nothing left running — \"{sentence}\""
+        ui.clear_activity()
+        self._mark_output()
+        print(ui.dim("  · " + ui.clip(line, max(40, ui.columns() - 4))))
+        if self.control and self.control.active:
+            self.control.status(line, level="info")
 
     def _say(self, text: str) -> None:
         self._mark_output()

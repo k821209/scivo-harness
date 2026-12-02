@@ -503,6 +503,7 @@ async def build(
         session.lean_tools = len(session.kit().kept)
     rails.loaded = set(session.kit().kept)
     rails.turn_budget = chosen.turn_budget
+    rails.promise_guard = guardrails.promise_guard_for(chosen)
     return session
 
 
