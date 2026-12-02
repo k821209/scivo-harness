@@ -64,10 +64,18 @@
   .sc-via { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
   .sc-thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .sc-thumbs img { max-height: 120px; max-width: 100%; border-radius: 6px; border: 1px solid var(--line); }
-  .sc-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 6px; }
+  /* Pictures waiting to be sent: a line of their own above the box, each in a
+     box of its own size. They used to sit IN the row, 48px tall and as wide
+     as their shape made them, and the box you type in got what was left — a
+     1400x100 strip took 646px of an 885px box, and on a phone left it 26px
+     with the page pushed sideways (measured 2026-12-02). A picture wider
+     than its box is cropped to its middle, not squeezed; the whole picture
+     is in the conversation once it is sent. */
+  .sc-chips { display: flex; flex-wrap: wrap; gap: 10px; padding: 2px 0 8px; }
   .sc-chips:empty { display: none; }
   .sc-chip { position: relative; }
-  .sc-chip img { height: 48px; border-radius: 6px; border: 1px solid var(--line); display: block; }
+  .sc-chip img { height: 48px; width: auto; min-width: 32px; max-width: 96px; object-fit: cover;
+    border-radius: 6px; border: 1px solid var(--line); display: block; }
   .sc-chip button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 9px;
     border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 11px; line-height: 1; cursor: pointer; }
   .sc-pending { opacity: .6; }
@@ -886,7 +894,9 @@
   // text, then rides in the message as a data URL. Shown as a chip until sent.
   S.images = [];
   const chips = document.createElement("div"); chips.className = "sc-chips";
-  input.parentElement.insertBefore(chips, input.parentElement.firstChild);
+  // Above the row, not in it: the row is the box's, whatever is waiting.
+  const row = input.parentElement;
+  row.parentElement.insertBefore(chips, row);
   function thumbs(urls) {
     const box = document.createElement("div"); box.className = "sc-thumbs";
     for (const u of urls) { const im = document.createElement("img"); im.src = u; im.alt = "attached image"; box.append(im); }
@@ -896,8 +906,8 @@
     chips.innerHTML = "";
     S.images.forEach((u, i) => {
       const c = document.createElement("span"); c.className = "sc-chip";
-      const im = document.createElement("img"); im.src = u;
-      const x = document.createElement("button"); x.type = "button"; x.textContent = "×"; x.title = "remove";
+      const im = document.createElement("img"); im.src = u; im.alt = "image " + (i + 1) + " waiting to be sent";
+      const x = document.createElement("button"); x.type = "button"; x.textContent = "×"; x.title = "remove"; x.setAttribute("aria-label", "Remove image " + (i + 1));
       x.onclick = () => { S.images.splice(i, 1); renderChips(); };
       c.append(im, x); chips.append(c);
     });
@@ -922,11 +932,16 @@
     try { S.images.push(await shrinkImage(file)); renderChips(); }
     catch (e) { alert("Could not attach image: " + e.message); }
   }
+  // Several at once go in the order they were chosen. Each is shrunk before
+  // it is added, and a small one finishes before a large one: started
+  // together, "the second picture" was whichever was quickest.
+  let adding = Promise.resolve();
+  function addImages(files) { for (const f of files) adding = adding.then(() => addImage(f)); return adding; }
   // A phone has no paste-an-image and no drop: a button that opens its own
   // picker (camera, gallery, files), feeding the same path.
   const fileInput = $("sc-file");
   $("sc-attach").onclick = () => fileInput.click();
-  fileInput.addEventListener("change", () => { [...fileInput.files].forEach(addImage); fileInput.value = ""; });
+  fileInput.addEventListener("change", () => { addImages([...fileInput.files]); fileInput.value = ""; });
   // The placeholder explains keys and gestures a phone does not have, and at
   // 280px it wrapped to three lines inside a one-line box.
   const narrowScreen = window.matchMedia("(max-width: 560px)");
@@ -938,12 +953,12 @@
   input.addEventListener("paste", (e) => {
     const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
     if (!files.length) return;
-    e.preventDefault(); files.forEach(addImage);
+    e.preventDefault(); addImages(files);
   });
   for (const evName of ["dragover", "drop"]) document.addEventListener(evName, (e) => {
     if (!e.dataTransfer?.types?.includes("Files")) return;
     e.preventDefault();
-    if (evName === "drop") [...e.dataTransfer.files].forEach(addImage);
+    if (evName === "drop") addImages([...e.dataTransfer.files]);
   });
 
   // The dashboard, when this page is embedded in its control dock, hands the
