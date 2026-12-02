@@ -230,6 +230,9 @@ ORDERS: dict[str, str] = {
    you: there is no queue and no worker. YOU run the generator command, and
    you say "started" only after that command is running. A row with no file
    that you did not start is not "in progress" — it is not started.
+   **The generator command is in a registered pipeline**: the row's `next`
+   names it or says how to find it — `get_pipeline(name)` gives the command,
+   the machine and the order. Do not search the disk for a config file.
    **Before generating row n, fetch its start image**:
    `get_video_chunk_image(video_id, n, which="start", dest_dir=…)` → use the
    returned `path` as the first frame. That is the file the user confirmed in

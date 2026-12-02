@@ -103,3 +103,14 @@ def test_the_video_order_a_local_model_reads_says_who_renders():
     assert "`next`" in step                       # where the row itself says it
     # Said BEFORE the instruction it was mistaken for: fetching the start image.
     assert step.index("YOU run the generator") < step.index("fetch its start image")
+
+
+def test_the_video_order_says_where_the_generator_is():
+    """Feedback cfd10da11d73 (2026-12-02): the model that now understood it
+    had to run the generator went on to say it could not find the config file
+    for the video. The command was in a registered pipeline it never opened."""
+    from scivo_harness import prompt
+    order = prompt.ORDERS["video"]
+    assert "generator command is in a registered pipeline" in order
+    assert "get_pipeline(name)" in order and "Do not search the disk" in order
+    assert order.index("YOU run the generator command") < order.index("get_pipeline(name)")
