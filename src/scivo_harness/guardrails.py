@@ -954,7 +954,9 @@ class Guardrails:
         if payload.get("background_tasks") or payload.get("session_crons"):
             return {}
         try:
-            if self.wake_pending is not None and self.wake_pending():
+            # Told whether the CLI's list was there to read: if it was, the
+            # session's own memory of tasks is not asked.
+            if self.wake_pending is not None and self.wake_pending("background_tasks" in payload):
                 return {}
         except Exception:  # noqa: BLE001 - could not tell: do not hold
             return {}

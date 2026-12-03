@@ -29,6 +29,10 @@ import re
 TAIL_SENTENCES = 2
 
 _SENTENCE_END = re.compile(r"(?<=[.!?。！？…~])\s+|\n+")
+# Lines that trail a turn's last words without being them: the items of a
+# list, a code fence, a quotation. A promise followed by a sketch of the
+# command it will run is still how the turn ended.
+_TRAILER = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+|```|>\s)")
 _DECORATION = re.compile(r"[\s*_`>#\-–—•·\"'“”‘’()\[\]]+|[\U0001F000-\U0001FAFF☀-➿‍️⏩-⏺]+")
 
 # The user is being asked, or the offer waits on them.
@@ -63,7 +67,7 @@ _WAIT_KO = re.compile(r"기다려|기다리[세시]|잠시만|잠깐만|조금�
 _DECLARE_KO = re.compile(
     r"(?:들어간다|들어갑니다|들어갈게|시작한다|시작합니다|진행한다|진행합니다|착수한다|착수합니다|해\s*볼\s*거야|할\s*거야|놓을\s*거야)")
 _WILL_KO = re.compile(r"(?<!모르)(?<!좋)(?<!알)(?<![있없되])겠(?:습니다|어요|음)")
-_CLAUSE_END = re.compile(r"^(요)?(?:[!.~…,]|\s*$|\s*[\U0001F000-\U0001FAFF☀-➿⏩-⏺])")
+_CLAUSE_END = re.compile(r"^(요)?(?:[!.~…,:*]|\s*$|\s*[\U0001F000-\U0001FAFF☀-➿⏩-⏺])")
 
 
 def _volitional(sentence: str) -> bool:
@@ -75,9 +79,36 @@ def _volitional(sentence: str) -> bool:
     return False
 
 
+def _declares(sentence: str) -> bool:
+    """"명령 날린다!", "이번엔 성공시킨다!": the plain present, exclaimed, of
+    something the speaker is about to do — a syllable closed with ㄴ, then 다,
+    then "!". With a full stop it is a statement ("테스트가 통과한다.")."""
+    for i, ch in enumerate(sentence[:-1]):
+        if sentence[i + 1] != "다" or not ("가" <= ch <= "힣"):
+            continue
+        if (ord(ch) - 0xAC00) % 28 == 4 and re.match(r"\s*!", sentence[i + 2:]):
+            return True
+    return False
+
+
+def _body(text: str) -> str:
+    """The text without the list or code it trails off into. A
+    text that is nothing but those is read as it is."""
+    lines = (text or "").strip().splitlines()
+    kept = list(lines)
+    while kept and (not kept[-1].strip() or _TRAILER.match(kept[-1])):
+        kept.pop()
+    return "\n".join(kept if kept else lines)
+
+
 def _sentences(text: str) -> list[str]:
-    parts = [p.strip() for p in _SENTENCE_END.split((text or "").strip())]
+    parts = [p.strip() for p in _SENTENCE_END.split(_body(text))]
     return [p for p in parts if _DECORATION.sub("", p)]
+
+
+def _is_promise(sentence: str) -> bool:
+    return bool(_PROMISE_EN.search(sentence) or _volitional(sentence) or _WAIT_KO.search(sentence)
+                or _DECLARE_KO.search(sentence) or _WILL_KO.search(sentence) or _declares(sentence))
 
 
 def promised(text: str) -> str | None:
@@ -95,7 +126,16 @@ def promised(text: str) -> str | None:
         if _WAITS_ON_USER.search(sentence):
             return None
     for sentence in reversed(last):
-        if (_PROMISE_EN.search(sentence) or _volitional(sentence) or _WAIT_KO.search(sentence)
-                or _DECLARE_KO.search(sentence) or _WILL_KO.search(sentence)):
+        if _is_promise(sentence):
             return sentence
+    # The words before the list were not a promise — the list may be: a turn
+    # that ends "1. find it again  2. then run it!" has said what it will do
+    # in its last item. A list of results or of choices has no such item.
+    lines = [line for line in (text or "").strip().splitlines() if line.strip()]
+    if lines and _TRAILER.match(lines[-1]):
+        item = _SENTENCE_END.split(lines[-1].strip())
+        item = [part for part in item if _DECORATION.sub("", part)]
+        if item and not _QUESTION.search(_DECORATION.sub(" ", item[-1]).strip()) \
+                and not _WAITS_ON_USER.search(lines[-1]) and _is_promise(lines[-1]):
+            return lines[-1].strip()
     return None

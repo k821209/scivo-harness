@@ -1012,8 +1012,14 @@ class Repl:
         # The call the task belongs to. One this process issued and is still
         # waiting on is its own whatever else is or is not on record — a
         # resumed session, a CLI that did not announce the start.
-        call = str(getattr(message, "tool_use_id", "") or "") \
-            or getattr(self, "_task_calls", {}).pop(full, "")
+        # Taken off the list of tasks that are out, whatever else the notice
+        # says: this is the task reporting. It used to come off only when the
+        # notice named no call — and a notice names one — so the first Bash
+        # call of a session was "still out" until the session ended, and the
+        # guard that asks whether anything is (`_wake_pending`) held one turn
+        # and never another (msja, 2026-12-02).
+        remembered = getattr(self, "_task_calls", {}).pop(full, "")
+        call = str(getattr(message, "tool_use_id", "") or "") or remembered
         waiting_on = bool(call) and call in self._tool_started
         if waiting_on:
             owned = "own"
@@ -2262,14 +2268,20 @@ class Repl:
 
     # ---------------------------------------------------------- permissions
 
-    def _wake_pending(self) -> bool:
+    def _wake_pending(self, cli_knows_tasks: bool = False) -> bool:
         """Is something this session started still out, so that it will be
-        brought back without anyone typing? A background task the CLI said
-        began and has not reported; or a recorded run the watcher is still
-        following. With either, "I'll tell you when it finishes" is a promise
-        the harness keeps."""
+        brought back without anyone typing? A recorded run the watcher is
+        still following; or a background task that began and has not
+        reported. With either, "I'll tell you when it finishes" is a promise
+        the harness keeps.
+
+        Tasks are the CLI's to list — it hands the guard `background_tasks` —
+        and when it has, that list has already been read and this one is not
+        consulted: it is this process's memory of starts and reports, and a
+        report that never arrives would leave a task "out" for good.
+        """
         watching = self._runs_task is not None and not self._runs_task.done()
-        return bool(self._task_calls) or watching
+        return watching or (not cli_knows_tasks and bool(self._task_calls))
 
     def _on_promise_hold(self, sentence: str) -> None:
         line = f"held the turn: it was ending on a promise with nothing left running — \"{sentence}\""

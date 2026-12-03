@@ -347,3 +347,36 @@ def test_the_automatic_turns_line_is_the_task_and_nothing_else(capsys):
     seam._wake_notes = ["task b1 completed (Run it), output in /tmp/claude-1001/x/tasks/b1.output"]
     seam._announce_wake("scivo> ")
     assert _screen(capsys).strip() == "scivo> (task b1 completed — picking it up)  [task]"
+
+
+# ── a task that has reported is no longer "out" ─────────────────────────────
+# The list of tasks this session saw start is what the turn guard asks "is
+# something still out?" of (tests/test_promise.py). An entry was removed only
+# for a notice with no `tool_use_id`; a notice has one, so the first Bash call
+# of a session stayed "out" until the session ended (msja, 2026-12-02).
+
+def test_a_foreground_call_that_has_reported_is_not_left_on_the_list_of_tasks_out():
+    seam = _session(Page())
+    seam._on_assistant(_tool("toolu_1", "Bash", command="ls", description="List"))
+    seam._on_system(_started("btask1", "toolu_1"))
+    assert seam._task_calls == {"btask1": "toolu_1"}
+    seam._on_task_note(_note("btask1", tool_use_id="toolu_1"))
+    assert seam._task_calls == {}
+
+
+def test_a_background_task_is_on_the_list_until_it_reports():
+    seam = _session(Page())
+    seam._on_assistant(_tool("toolu_2", "Bash", command="render.sh", description="Render", run_in_background=True))
+    seam._on_system(_started("bg7", "toolu_2"))
+    seam._on_tool_result(_result("toolu_2"))                 # the call returns; the task goes on
+    assert "bg7" in seam._task_calls
+    seam._on_task_note(_note("bg7", tool_use_id="toolu_2", output="/tmp/x/tasks/bg7.output"))
+    assert seam._task_calls == {}
+
+
+def test_a_failed_or_stopped_task_comes_off_the_list_too():
+    for status in ("failed", "stopped", "killed"):
+        seam = _session(Page())
+        seam._on_system(_started("bg8", "toolu_3"))
+        seam._on_task_note(_note("bg8", tool_use_id="toolu_3", status=status, output="/tmp/x/tasks/bg8.output"))
+        assert seam._task_calls == {}, status
