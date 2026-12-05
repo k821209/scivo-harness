@@ -85,8 +85,23 @@
   @keyframes sc-blink { 50% { opacity: 0; } }
   .sc-md table { border-collapse: collapse; display: block; overflow-x: auto; margin: 10px 0; }
   .sc-md th, .sc-md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
-  .sc-md pre { background: var(--code); color: #e6e1cf; padding: 10px 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+  .sc-md pre { background: var(--code); color: #e6e1cf; padding: 10px 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; tab-size: 4; }
   .sc-md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
+  /* A block of code has a bar over it: what language it is, and a button
+     that copies it. Over it and not on it — a button laid on the code covers
+     the end of the first line, and one inside the block scrolls away with a
+     long line. */
+  .sc-codeblock { margin: 10px 0; border-radius: 8px; overflow: hidden; background: var(--code); }
+  .sc-codeblock pre { margin: 0; border-radius: 0; }
+  .sc-codehead { display: flex; align-items: stretch; justify-content: space-between; gap: 8px; min-height: 28px;
+    padding-left: 12px; background: rgba(255,255,255,.06); color: #9aa3ad; font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .sc-codelang { align-self: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .sc-copy { flex: none; font: inherit; font-family: inherit; color: #c9d1d9; background: transparent; border: 0;
+    padding: 0 12px; min-width: 44px; cursor: pointer; white-space: nowrap; }
+  .sc-copy:hover { background: rgba(255,255,255,.1); }
+  .sc-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sc-copy.done { color: #b8e0a8; }
+  .sc-copy.failed { color: #f0b37e; }
   .sc-md :not(pre) > code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; }
   .sc-md blockquote { border-left: 3px solid var(--line); margin: 8px 0; padding: 2px 12px; color: var(--muted); }
   .sc-md img { max-width: 100%; }
@@ -193,6 +208,7 @@
      image are not things a phone does, so it gets a button for it. */
   @media (pointer: coarse), (max-width: 560px) {
     .sc-btn { min-height: 44px; }
+    .sc-codehead { min-height: 44px; }
     .sc-input { min-height: 44px; font-size: 16px; }
     .sc-attach { display: inline-flex; }
   }
@@ -234,8 +250,30 @@
 
   // ------------------------------------------------------------ rendering
   marked.setOptions({ gfm: true, breaks: true });
+  // This marked (12) turns every tab into four spaces before it reads a
+  // line, code included — so a Makefile recipe came out, and was copied, with
+  // spaces where make wants a tab. Inside a fenced block the tabs are held
+  // under a private-use character while marked reads, and put back when the
+  // block is rendered. Only fences marked cannot read differently are
+  // followed (at most three spaces in, not inside a list or a quotation):
+  // elsewhere a tab is indentation, and stays marked's to read.
+  const TAB_HELD = "\uE000";
+  function holdTabs(src) {
+    if (!src.includes("\t") || src.includes(TAB_HELD)) return src;
+    let fence = "";
+    return src.split("\n").map((line) => {
+      const mark = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+      if (!fence) {
+        if (mark && !(mark[1][0] === "`" && mark[2].includes("`"))) fence = mark[1];
+        return line;
+      }
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) { fence = ""; return line; }
+      return line.split("\t").join(TAB_HELD);
+    }).join("\n");
+  }
   const renderer = new marked.Renderer();
   renderer.code = function (code, lang) {
+    code = code.split(TAB_HELD).join("\t");
     const language = (lang || "").trim().split(/\s+/)[0];
     let body;
     try {
@@ -266,8 +304,56 @@
 
   function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
+  // ------------------------------------------------------------ copy a block
+  // The sanitizer lets no button through, so the button is made here, after
+  // it, and what it copies is the block as the session wrote it (`data-raw`),
+  // not the highlighted markup's text.
+  const COPY_SAYS = { idle: "Copy", done: "Copied", failed: "Not copied — selected" };
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch (_) { /* refused, or not a secure page: the older way below */ }
+    const held = document.activeElement;
+    const box = document.createElement("textarea");
+    box.value = text; box.setAttribute("readonly", ""); box.setAttribute("aria-hidden", "true");
+    box.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px";
+    document.body.appendChild(box);
+    let ok = false;
+    try { box.select(); box.setSelectionRange(0, text.length); ok = document.execCommand("copy") === true; } catch (_) { ok = false; }
+    box.remove();
+    if (held && held.focus) { try { held.focus({ preventScroll: true }); } catch (_) {} }
+    return ok;
+  }
+  function addCopy(code) {
+    const pre = code.parentElement;
+    const block = document.createElement("div"); block.className = "sc-codeblock";
+    const head = document.createElement("div"); head.className = "sc-codehead";
+    const lang = document.createElement("span"); lang.className = "sc-codelang";
+    lang.textContent = ([...code.classList].find((c) => c.startsWith("language-")) || "").slice("language-".length);
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "sc-copy"; button.textContent = COPY_SAYS.idle;
+    button.setAttribute("aria-label", "Copy code");
+    let back = 0;
+    button.addEventListener("click", async () => {
+      const ok = await copyText(decodeURIComponent(code.getAttribute("data-raw") || ""));
+      // Nothing could copy it: leave it selected, so the browser's own copy is one step away.
+      if (!ok) { try { getSelection().selectAllChildren(code); } catch (_) {} }
+      button.textContent = ok ? COPY_SAYS.done : COPY_SAYS.failed;
+      button.classList.toggle("done", ok); button.classList.toggle("failed", !ok);
+      clearTimeout(back);
+      back = setTimeout(() => { button.textContent = COPY_SAYS.idle; button.classList.remove("done", "failed"); }, ok ? 2000 : 6000);
+    });
+    head.append(lang, button);
+    pre.replaceWith(block); block.append(head, pre);
+  }
+
   function renderMarkdown(target, text) {
-    target.innerHTML = DOMPurify.sanitize(marked.parse(text || ""), PURIFY);
+    const src = text || "", held = holdTabs(src);
+    let html = marked.parse(held);
+    // A held tab that did not come back through a code block goes back as it was.
+    if (held !== src) html = html.split(TAB_HELD).join("\t");
+    target.innerHTML = DOMPurify.sanitize(html, PURIFY);
+    target.querySelectorAll("pre > code[data-raw]").forEach(addCopy);
     // HTML blocks get a live preview in a sandbox with no scripts and no origin.
     target.querySelectorAll("code.language-html, code.language-svg").forEach((code) => {
       const raw = decodeURIComponent(code.getAttribute("data-raw") || "");
@@ -277,8 +363,8 @@
       const frame = document.createElement("iframe");
       frame.className = "sc-preview"; frame.setAttribute("sandbox", ""); frame.setAttribute("referrerpolicy", "no-referrer");
       frame.srcdoc = raw;
-      const pre = code.closest("pre");
-      pre.after(label); label.after(frame);
+      const block = code.closest(".sc-codeblock") || code.closest("pre");
+      block.after(label); label.after(frame);
     });
   }
 
