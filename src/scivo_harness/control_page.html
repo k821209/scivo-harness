@@ -177,6 +177,7 @@
   .sc-hint { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
   .sc-waiting { display: block; width: 100%; text-align: left; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 10px; background: var(--panel); color: var(--warn); font: inherit; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
   .sc-waiting[hidden] { display: none; }
+  .sc-stale { white-space: normal !important; }
   .sc-flash { outline: 2px solid var(--warn); outline-offset: 3px; }
   .sc-names { min-width: 0; }
   .sc-attach { display: none; flex: none; width: 44px; padding: 0; align-items: center; justify-content: center; }
@@ -226,6 +227,7 @@
   </div>
   <div class="sc-log" id="sc-log"><div class="sc-empty" id="sc-empty">No session is connected. Run <code>/scivo-control</code> inside <code>scivo</code> on your machine; this page picks it up by itself.</div></div>
   <div class="sc-foot">
+    <button type="button" class="sc-waiting sc-stale" id="sc-stale" hidden></button>
     <button type="button" class="sc-waiting" id="sc-waiting" hidden></button>
     <div class="sc-menu" id="sc-menu" hidden></div>
     <div class="sc-row">
@@ -807,8 +809,49 @@
     if (stop) unsubscribe();
   }
 
+  // ------------------------------------------------- is this the current page
+  // The dashboard reads this page's HTML once, when the tab opens it. A
+  // session that restarts on a newer harness publishes a newer page under
+  // the same address, and a tab left open went on running the old one — for
+  // days, on a phone — with every fix made since missing from it and nothing
+  // to say so. The session writes this page's id below when it publishes it,
+  // and names the page it published in the head.
+  const PAGE_ID = "__SCIVO_PAGE__";
+  const KNOWS_ITSELF = /^[0-9a-f]{12}$/.test(PAGE_ID);     // the file on disk holds the mark, not an id
+  const staleBar = $("sc-stale");
+  const RELOADED_FOR = "scivo-page-reloaded:" + (C.pubId || ""), DRAFT = "scivo-page-draft:" + (C.pubId || "");
+  function kept(key, value) {              // session storage, where there is any
+    try {
+      if (value === undefined) return sessionStorage.getItem(key) || "";
+      if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, value);
+      return sessionStorage.getItem(key) || "";
+    } catch (_) { return null; }
+  }
+  // What was being typed when the bar was pressed comes back, once.
+  { const draft = kept(DRAFT); if (draft) { kept(DRAFT, null); input.value = draft; setTimeout(autosize, 0); } }
+  staleBar.addEventListener("click", () => {
+    if (input.value.trim()) kept(DRAFT, input.value);
+    location.reload();
+  });
+  function checkPage(head) {
+    const theirs = head && typeof head.page === "string" ? head.page : "";
+    if (!KNOWS_ITSELF || !theirs || theirs === PAGE_ID) { staleBar.hidden = true; return; }
+    // Nothing half done here, and this page has not already been reloaded for
+    // that one: get it. The note is what stops a reload that brings the same
+    // page back from going round for ever — and where the note cannot be
+    // kept (it does not read back), it is not tried.
+    const busy = !!input.value.trim() || !!(S.images && S.images.length);
+    if (!busy && kept(RELOADED_FOR) !== theirs && kept(RELOADED_FOR, theirs) === theirs) {
+      location.reload(); return;
+    }
+    staleBar.textContent = "A newer version of this page is ready — tap to reload."
+      + (S.images && S.images.length ? " The picture waiting here will not come along: send it first, or attach it again." : "");
+    staleBar.hidden = false;
+  }
+
   async function applyHead(head) {
     S.lastHead = head;
+    checkPage(head);
     if (!head) { setDot("", "waiting for the local session…"); showWaiting(null); return; }
     if (head.sid !== S.sid) await resetFor(head);
     $("sc-title").textContent = head.project || "scivo-control";

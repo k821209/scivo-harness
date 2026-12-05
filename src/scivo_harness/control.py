@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import secrets
 import time
@@ -501,8 +502,31 @@ class PageInUse(RuntimeError):
     """Another live session is driving this project's page."""
 
 
-def page_html() -> str:
+# Where the page file leaves room for its own id (see `page_id`).
+PAGE_MARK = "__SCIVO_PAGE__"
+
+
+def page_source() -> str:
+    """The page as it is on disk."""
     return resources.files("scivo_harness").joinpath("control_page.html").read_text(encoding="utf-8")
+
+
+def page_id(source: str) -> str:
+    """Which page this is: of its bytes, so any change to the page changes it."""
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+
+
+def page_html() -> str:
+    """The page as it is published: the file, knowing its own id.
+
+    The dashboard reads a page's HTML once, when a tab opens it. A session
+    that restarts on a newer harness publishes a newer page under the same
+    address, and a tab already open went on running the old one for as long
+    as it stayed open. The head names the page the session published
+    (`page`); the page compares that with the id written here.
+    """
+    source = page_source()
+    return source.replace(PAGE_MARK, page_id(source))
 
 
 def merge_web_messages(items: list) -> Any:
@@ -976,7 +1000,12 @@ class Control:
             except json.JSONDecodeError:
                 stored = {}
 
-        html = page_html()
+        source = page_source()
+        html = source.replace(PAGE_MARK, page_id(source))
+        # What THIS session sent, kept for the head: the file can be replaced
+        # under a running session, and the head must go on naming the page
+        # that is actually published.
+        self.page = page_id(source)
         if stored.get("pub_id") and stored.get("url"):
             outcome = None
             for attempt in range(3):   # a transient failure used to orphan the live page
@@ -1494,6 +1523,9 @@ class Control:
                              # watch lists these, so "did the update take?"
                              # is read off a screen instead of off uptimes.
                              "harness": running.HARNESS or None,
+                             # Which page this session published, so a tab
+                             # holding an older one can tell (`page_html`).
+                             "page": getattr(self, "page", None),
                              "mcp": getattr(self, "mcp_version", None),
                              # How long a message typed on the page may wait
                              # before this side reads it, so the page can say
