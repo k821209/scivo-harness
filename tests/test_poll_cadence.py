@@ -188,4 +188,5 @@ def test_the_page_reads_that_field_and_writes_the_mark_this_side_reads():
     would pass every test of its own."""
     page = C.page_html()
     assert "poll_s" in page
-    assert 'C.put("responses", "control", { doc: "control", sid: S.sid, viewer: now })' in page
+    # `seen` rides in the same write since 2026-12-06 (tests/browser/seen.spec.mjs).
+    assert 'C.put("responses", "control", { doc: "control", sid: S.sid, viewer: now, ' in page

@@ -998,9 +998,36 @@
     // for as long as the beat has not moved (see refreshDot).
     if (!S.unanswered || S.unanswered.beat !== S.markBeat) S.unanswered = { beat: S.markBeat, since: now };
     // Merged into the control document, so `interrupt` beside it is kept.
-    try { await C.put("responses", "control", { doc: "control", sid: S.sid, viewer: now }); }
+    // `seen` beside it: how far the conversation had got (readThrough).
+    const read = readThrough();
+    try {
+      await C.put("responses", "control", { doc: "control", sid: S.sid, viewer: now, ...(read ? { seen: read } : {}) });
+      if (read) S.seenSent = read;
+    }
     catch (_) { S.marked = 0; }       // not worth an alert; the next touch tries again
   }
+  // How far the conversation had got while someone was looking: the time of
+  // the session's last event, in the SESSION's clock. The dashboard's chat
+  // list compares it with the same field on the head to say which sessions
+  // have something unseen. `viewer` cannot serve for that — it is this
+  // browser's clock, and half a minute old by the time a tab is left, so a
+  // phone a minute out or an answer that finished ten seconds after the last
+  // mark would read as unseen.
+  function readThrough() {
+    const last = S.lastHead && S.lastHead.last_event_at;
+    return typeof last === "number" && last > 0 ? last : 0;
+  }
+  // Said once more when the tab is left, if the conversation has moved since
+  // the last mark and someone was here to see it. No `viewer`: nobody is.
+  function markReadOnLeaving() {
+    const read = readThrough();
+    if (!S.sid || !read || read <= (S.seenSent || 0)) return;
+    if (Date.now() - S.touched > VIEWER_FRESH) return;
+    const was = S.seenSent; S.seenSent = read;
+    Promise.resolve(C.put("responses", "control", { doc: "control", sid: S.sid, seen: read })).catch(() => { S.seenSent = was; });
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") markReadOnLeaving(); });
+  window.addEventListener("pagehide", markReadOnLeaving);
   function touched() { S.touched = Date.now(); markPresent(); }
 
   function start() {

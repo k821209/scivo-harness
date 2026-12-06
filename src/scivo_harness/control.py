@@ -675,6 +675,8 @@ class Control:
     # read as absent — or as permanently present.
     _viewer_mark: Any = None
     _viewer_at: float = 0.0
+    # When a line was last typed at this session's terminal (see `user`).
+    _terminal_at: int | None = None
     _poll_s: float = POLL_ACTIVE
     # Set when something happens HERE while the poller is in one of its long
     # sleeps, so a session that has just woken — a line typed in the terminal,
@@ -1243,7 +1245,14 @@ class Control:
             event: dict[str, Any] = {"kind": "user", "text": text, "via": via}
             if images:
                 event["images"] = images     # data URLs, already small
-            self._append(event)
+            at = self._append(event)
+            if via == "terminal":
+                # Someone at the session's own keyboard has read what is above
+                # the line they typed. The dashboard's chat list takes this as
+                # "seen up to here" — a session driven from its terminal is
+                # never open in a browser, and would otherwise always read as
+                # having something unseen. The event's own time: one clock.
+                self._terminal_at = self.events[at].get("t")
 
     def delta(self, text: str) -> None:
         if not self.active or not text:
@@ -1515,6 +1524,7 @@ class Control:
                              # most recent conversation".
                              "last_event_at": (self.events[-1].get("t")
                                                if self.events else None),
+                             "terminal_at": self._terminal_at,
                              "project": self.project_name, "project_id": self.project_id,
                              "model": self.model,
                              # What this PROCESS is running — the harness
