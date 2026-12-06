@@ -58,6 +58,21 @@ class Result:
         self.warnings.append(message)
 
 
+# The server was `co_scientist` until 2026-09-09. A project wired before then
+# has that name in two places, and setting it up again is how it is brought up
+# to date (the session's own warning says so): the calls in CLAUDE.md, which
+# can only be calls to tools that no longer exist, and the server entry in
+# .mcp.json, which is this server under its old name.
+LEGACY_SERVER = "co_scientist"
+LEGACY_PREFIX = "mcp__co_scientist__"
+CURRENT_PREFIX = "mcp__scivo__"
+
+
+def _is_this_server(entry: object) -> bool:
+    """Does a server entry start this MCP? What it runs says so, not its name."""
+    return isinstance(entry, dict) and "co_scientist_local" in (entry.get("args") or [])
+
+
 def mcp_config(key: str, interpreter: str | None = None, checkout: Path | None = None) -> dict:
     env = {"CO_SCIENTIST_API_KEY": key}
     if checkout is not None:
@@ -214,6 +229,12 @@ def write_mcp_json(root: Path, key: str, force: bool, result: Result,
             servers = existing.setdefault("mcpServers", {})
             if isinstance(servers, dict):
                 others = {k: v for k, v in servers.items() if k != "scivo"}
+                # Kept as "another server", the old entry started the same
+                # package a second time and listed every tool under both names.
+                if _is_this_server(others.get(LEGACY_SERVER)):
+                    del others[LEGACY_SERVER]
+                    result.did(f"removed the `{LEGACY_SERVER}` server from {path.name}: "
+                               "it is this server under its old name, now `scivo`")
                 fresh = {**existing, "mcpServers": {**others, **fresh["mcpServers"]}}
                 if others:
                     result.did(f"kept {len(others)} other MCP server(s) in {path.name}: "
@@ -257,10 +278,18 @@ def ensure_claude_md(root: Path, project_id: str | None, name: str, result: Resu
 
     It carries the project id, which is what later sessions compare against the
     key's binding. Without it that guard is simply skipped.
+
+    One thing in an existing file IS changed: a call under the server's old
+    name. Everything else in it is left as it was.
     """
     path = root / "CLAUDE.md"
     if path.exists():
-        if project_id and project_id not in path.read_text(encoding="utf-8"):
+        text = path.read_text(encoding="utf-8")
+        old = text.count(LEGACY_PREFIX)
+        if old:
+            path.write_text(text.replace(LEGACY_PREFIX, CURRENT_PREFIX), encoding="utf-8")
+            result.did(f"CLAUDE.md: renamed {old} call(s) from `{LEGACY_PREFIX}` to `{CURRENT_PREFIX}`")
+        if project_id and project_id not in text:
             result.warn("CLAUDE.md exists but does not name this project id — "
                         "the mismatch guard will not run. Add it, or delete the file.")
         return
