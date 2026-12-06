@@ -225,6 +225,18 @@ def test_every_paper_tool_is_in_exactly_one_part_and_each_part_fits():
     assert toolsets.group_of("list_pipelines") == "pipeline", "a domain without parts is its own"
 
 
+def test_the_letter_check_is_a_paper_tool_beside_the_other_checks_before_sending():
+    """`check_letter_quotes` (MCP, 2026-12-07) matched no domain and fell into
+    `core`: carried by a video session that has no letter, and not where a
+    local model's `paper/export` — the lint and the requirement check — is."""
+    assert toolsets.group_of("check_letter_quotes") == "paper/export" == toolsets.group_of("lint_manuscript")
+    plan = toolsets.plan([*REAL, "check_letter_quotes"], "video")
+    assert "check_letter_quotes" in {n.removeprefix(toolsets.PREFIX) for n in plan.dropped}
+    members = {n for n in [*REAL, "check_letter_quotes"] if toolsets.group_of(n) == "paper/export"}
+    assert len(members) <= session.LOCAL_DOMAIN_LIMIT
+    assert toolsets.is_read_only("check_letter_quotes")
+
+
 def test_the_paper_domain_itself_is_what_it_was():
     """A Claude session's `paper`, `writing` and `full` did not move."""
     for profile in ("paper", "writing", "full"):

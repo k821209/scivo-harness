@@ -27,7 +27,7 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "manuscript", "export", "submission", "requirement", "journal", "author",
         "affiliation", "supplementary", "doi", "works",
         "finding", "anchor", "legend", "image", "publication", "passcode",
-        "publish_page", "page_data", "page_media", "stud",
+        "publish_page", "page_data", "page_media", "stud", "letter",
     ),
     # A domain of its own: uploading a reference image, a clip, a briefing
     # document is what materials are for, so a video or a deck session needs
@@ -60,7 +60,7 @@ PAPER_GROUPS: dict[str, tuple[str, ...]] = {
     "review": ("review", "comment", "anchor", "triage"),
     "references": ("reference", "citation", "doi", "works", "finding", "csl", "taxa"),
     "figures": ("figure", "table", "legend", "image", "supplementary"),
-    "export": ("export", "submission", "requirement", "lint_manuscript"),
+    "export": ("export", "submission", "requirement", "lint_manuscript", "letter"),
 }
 PAPER_REST = "manuscript"
 
