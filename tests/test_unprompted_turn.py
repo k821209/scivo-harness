@@ -48,7 +48,7 @@ def _repl(page=None):
     )
     for name in ("_on_idle_message", "_on_unprompted", "_on_stream", "_on_assistant", "_on_tool_result",
                  "_mark_output", "_clear_activity", "_hold_cli_wake", "_release_held_wakes",
-                 "_withdraw_cli_wakes", "_consume_wake"):
+                 "_withdraw_cli_wakes", "_consume_wake", "_context_after_unprompted"):
         setattr(stub, name, getattr(Repl, name).__get__(stub))
     stub._on_result = stub.results.append            # its own tests are elsewhere
     stub._on_task_note = lambda m: None
@@ -222,3 +222,88 @@ def test_the_reader_hands_an_unprompted_turn_over_in_order(capsys):
     stub, pump = asyncio.run(scenario())
     assert "first second" in capsys.readouterr().out
     assert pump.idle_count == 4 and len(stub.results) == 1
+
+
+# ── how full the context is, after a turn nobody started ───────────────────
+# The user, 2026-12-06, in a session at 86% of its window: "이 세션은 왜 남은
+# 토큰이 안보이지?". Its own record: seven of the day's nine turns ended with
+# "context 86%  (858,012 of 1,000,000 tokens)", and the two that did not were
+# the two the CLI started by itself on a finished background task — the last
+# of them the turn the question was asked after. The line was printed by the
+# code that runs a typed turn, and a turn nobody typed does not go through it.
+# A session whose work is long jobs ends most of its turns that way.
+
+def _with_context(page=None):
+    stub = _repl(page)
+    stub.client = object()
+    stub.asked = []
+
+    async def context(client, brief):
+        stub.asked.append((client, brief))
+    stub._context = context
+    return stub
+
+
+def test_a_turn_nobody_started_ends_with_how_full_the_context_is():
+    stub = _with_context(Page())
+
+    async def main():
+        _answer(stub)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    asyncio.run(main())
+    assert stub.asked == [(stub.client, True)]                 # the one-line form, once
+
+
+def test_it_is_asked_after_the_turn_is_over_not_while_it_runs():
+    stub = _with_context()
+
+    async def main():
+        stub._on_idle_message(_delta(REPORT))
+        stub._on_idle_message(_assistant(_text(REPORT)))
+        await asyncio.sleep(0)
+        assert stub.asked == []                                # still running
+        stub._on_idle_message(_result())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    asyncio.run(main())
+    assert len(stub.asked) == 1
+
+
+def test_a_stray_result_with_no_turn_before_it_asks_nothing():
+    stub = _with_context()
+
+    async def main():
+        stub._on_idle_message(_result())
+        await asyncio.sleep(0)
+    asyncio.run(main())
+    assert stub.asked == []
+
+
+def test_asking_cannot_break_the_turn_it_follows():
+    """No client, or a question that fails: the report was already shown."""
+    stub = _with_context(Page())
+    stub.client = None
+
+    async def main():
+        _answer(stub)
+        await asyncio.sleep(0)
+    asyncio.run(main())
+    assert stub.asked == [] and stub._unprompted is False
+
+    stub = _with_context(Page())
+
+    async def boom(client, brief):
+        raise RuntimeError("the endpoint has no such request")
+    stub._context = boom
+
+    async def again():
+        _answer(stub)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        # The question ended, and ended quietly: an error left on the task is
+        # printed by the loop as "Task exception was never retrieved", under
+        # the prompt of a session that is otherwise fine.
+        return stub._context_task.done() and stub._context_task.exception() is None
+    assert asyncio.run(again()) is True
+    assert stub._unprompted is False

@@ -822,6 +822,38 @@ class Repl:
                 if self.control and self.control.active:
                     self.control.waiting = False
                 print(flush=True)
+            self._context_after_unprompted()
+
+    def _context_after_unprompted(self) -> None:
+        """How full the context is, said after a turn nobody typed as well.
+
+        The line ("context 86%  (858,012 of 1,000,000 tokens)") was printed by
+        the code that runs a typed turn. A turn the CLI starts on a finished
+        background task does not go through that, so it ended without it — in
+        a session whose work is long jobs, most turns, and the one at the end
+        of which a person looks to see how much room is left (user,
+        2026-12-06: "이 세션은 왜 남은 토큰이 안보이지?"; two of that day's nine
+        turns, both of this kind).
+
+        Asked as a task of its own: this is called from inside the reader, and
+        the answer comes back through it. Whatever goes wrong with the asking
+        is `_context`'s to swallow — the turn it follows has been shown.
+        """
+        client = getattr(self, "client", None)
+        if client is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def ask() -> None:
+            try:
+                await self._context(client, brief=True)
+            except Exception:  # noqa: BLE001 - a display, after a turn already shown
+                pass
+        # Held, or the loop may drop a task nothing else refers to.
+        self._context_task = loop.create_task(ask())
 
     # ------------------------------------------------------------- wake-ups
 
