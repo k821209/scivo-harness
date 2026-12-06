@@ -104,7 +104,26 @@
   .sc-copy.failed { color: #f0b37e; }
   .sc-md :not(pre) > code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; }
   .sc-md blockquote { border-left: 3px solid var(--line); margin: 8px 0; padding: 2px 12px; color: var(--muted); }
-  .sc-md img { max-width: 100%; }
+  /* A picture is no taller than half the screen — a phone screenshot drawn at
+     the width of the message ran two screens down, and the words about it
+     were scrolled away. A limit, not a size: a small picture stays small.
+     (vh first, for a browser that does not know dvh.) */
+  .sc-md img { max-width: 100%; max-height: 50vh; max-height: 50dvh; width: auto; height: auto; }
+  .sc-zoom { cursor: zoom-in; }
+  /* Pressed, a picture is shown over the whole page: fitted first, at its own
+     size on a second press. Dark in either theme — it is a picture's backdrop. */
+  .sc-lightbox { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column;
+    background: rgba(12,12,11,.92); color: #f2f1ec; }
+  .sc-lightbox[hidden] { display: none; }
+  .sc-lightbox-bar { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 8px; }
+  .sc-lightbox-bar button { min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 8px; font: inherit; font-size: 13px;
+    color: inherit; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.25); cursor: pointer; }
+  .sc-lightbox-stage { flex: 1; display: flex; overflow: auto; overscroll-behavior: contain; padding: 0 8px 8px; }
+  /* margin: auto, not centring on the box: a picture larger than the stage
+     then starts at its corner and every part of it can be scrolled to. */
+  .sc-lightbox-stage img { margin: auto; max-width: 100%; max-height: 100%; border-radius: 4px; background: #fff; }
+  .sc-lightbox.can-grow .sc-lightbox-stage img { cursor: zoom-in; }
+  .sc-lightbox.actual .sc-lightbox-stage img { max-width: none; max-height: none; cursor: zoom-out; }
   .sc-md a { color: var(--accent); }
   /* The dashboard renders a published page INTO its own document, and its
      Tailwind preflight zeroes exactly the defaults markdown leans on:
@@ -238,6 +257,13 @@
     </div>
     <div class="sc-hint">Enter to send · Shift+Enter for a new line · runs on your machine, with its tools</div>
   </div>
+  <div class="sc-lightbox" id="sc-lightbox" role="dialog" aria-modal="true" aria-label="Picture" hidden>
+    <div class="sc-lightbox-bar">
+      <button type="button" id="sc-lightbox-tab" hidden>New tab</button>
+      <button type="button" id="sc-lightbox-close" aria-label="Close">✕</button>
+    </div>
+    <div class="sc-lightbox-stage"><img id="sc-lightbox-img" alt=""></div>
+  </div>
 </div>
 
 <script>
@@ -356,6 +382,7 @@
     if (held !== src) html = html.split(TAB_HELD).join("\t");
     target.innerHTML = DOMPurify.sanitize(html, PURIFY);
     target.querySelectorAll("pre > code[data-raw]").forEach(addCopy);
+    target.querySelectorAll("img").forEach(zoomable);
     // HTML blocks get a live preview in a sandbox with no scripts and no origin.
     target.querySelectorAll("code.language-html, code.language-svg").forEach((code) => {
       const raw = decodeURIComponent(code.getAttribute("data-raw") || "");
@@ -369,6 +396,66 @@
       block.after(label); label.after(frame);
     });
   }
+
+  // --------------------------------------------------------------- pictures
+  // A picture in the conversation, pressed, is shown large (the user,
+  // 2026-12-06). One that is a link stays a link.
+  const lightbox = $("sc-lightbox"), large = $("sc-lightbox-img"), toTab = $("sc-lightbox-tab");
+  let zoomedFrom = null;
+  function zoomable(img) {
+    if (img.closest("a")) return;
+    img.classList.add("sc-zoom"); img.tabIndex = 0; img.title = "Show larger";
+  }
+  // What a new tab may be given. A data: address cannot be opened as a page,
+  // so the picture goes as a blob — and only a kind of picture that cannot
+  // carry a script: an SVG opened as a page of its own runs what is in it,
+  // as this site.
+  const TAB_KINDS = /^data:(image\/(?:png|jpeg|gif|webp));base64,/;
+  const tabbable = (src) => TAB_KINDS.test(src) || /^https?:\/\//.test(src);
+  function tabUrl(src) {
+    const m = TAB_KINDS.exec(src);
+    if (!m) return src;
+    const bytes = Uint8Array.from(atob(src.slice(m[0].length)), (c) => c.charCodeAt(0));
+    return URL.createObjectURL(new Blob([bytes], { type: m[1] }));
+  }
+  // Everything else on the page is out of reach while the picture is up.
+  function behind(off) { for (const el of lightbox.parentElement.children) if (el !== lightbox) el.inert = off; }
+  // Shown smaller than it is (a pixel of rounding aside).
+  const shrunk = () => large.naturalWidth > large.clientWidth + 1;
+  function showLarge(img) {
+    zoomedFrom = img;
+    lightbox.classList.remove("actual");
+    large.onload = () => lightbox.classList.toggle("can-grow", shrunk());
+    large.src = img.currentSrc || img.src; large.alt = img.alt || "";
+    toTab.hidden = !tabbable(large.src);
+    lightbox.hidden = false; behind(true);
+    $("sc-lightbox-close").focus();
+  }
+  function closeLarge() {
+    if (lightbox.hidden) return false;
+    lightbox.hidden = true; behind(false);
+    // The keyboard goes back to the picture — without the log moving to it.
+    zoomedFrom.focus({ preventScroll: true });
+    return true;
+  }
+  log.addEventListener("click", (e) => {
+    const img = e.target.closest("img.sc-zoom");
+    if (img) showLarge(img);
+  });
+  log.addEventListener("keydown", (e) => {
+    if ((e.key !== "Enter" && e.key !== " ") || !e.target.matches("img.sc-zoom")) return;
+    e.preventDefault(); showLarge(e.target);
+  });
+  lightbox.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    if (e.target !== large) { closeLarge(); return; }
+    // On the picture: its own size, and back. Nothing to do for one that
+    // already is its own size.
+    if (lightbox.classList.contains("actual")) { lightbox.classList.remove("actual"); return; }
+    if (shrunk()) lightbox.classList.add("actual");
+  });
+  $("sc-lightbox-close").onclick = closeLarge;
+  toTab.onclick = () => { window.open(tabUrl(large.src), "_blank", "noopener"); };
 
   // ----------------------------------------------------------------- video
   // A local video the session referred to. A picture arrives inside the
@@ -1055,7 +1142,7 @@
   row.parentElement.insertBefore(chips, row);
   function thumbs(urls) {
     const box = document.createElement("div"); box.className = "sc-thumbs";
-    for (const u of urls) { const im = document.createElement("img"); im.src = u; im.alt = "attached image"; box.append(im); }
+    for (const u of urls) { const im = document.createElement("img"); im.src = u; im.alt = "attached image"; zoomable(im); box.append(im); }
     return box;
   }
   function renderChips() {
@@ -1240,9 +1327,12 @@
   $("sc-stop").onclick = stop;
   // Esc stops the turn, as it does in the terminal. In the message box it
   // closes the command menu first, so a menu Esc never interrupts a turn.
+  // And with a picture up it puts the picture away, and stops nothing.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || menu.hidden === false) return;
-    e.preventDefault(); stop();
+    e.preventDefault();
+    if (closeLarge()) return;
+    stop();
   });
 
   window.__scivoControl = S;  // for inspection
