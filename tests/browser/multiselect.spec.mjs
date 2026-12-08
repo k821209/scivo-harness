@@ -61,7 +61,7 @@ const SINGLE = { header: "Paper", question: "Which paper?", multiSelect: false, 
   await p.waitForTimeout(200);
   const got = await sent(p);
   check("Done sends every choice still chosen, in the order they are listed", got.length === 1 && JSON.stringify(got[0]) === JSON.stringify({ q1: { 0: ["Unit tests", "Browser tests"] } }), got);
-  const after = await p.evaluate(() => ({ decided: document.querySelector(".sc-question .sc-decided")?.textContent, enabled: [...document.querySelectorAll(".sc-question button, .sc-question input")].filter((x) => !x.disabled).length }));
+  const after = await p.evaluate(() => ({ decided: document.querySelector(".sc-question .sc-decided")?.textContent, enabled: [...document.querySelectorAll(".sc-question button, .sc-question textarea")].filter((x) => !x.disabled).length }));
   check("the card then shows what was sent and takes no more taps", /Unit tests, Browser tests/.test(after.decided || "") && after.enabled === 0, after);
   await p.screenshot({ path: "/tmp/hreview/multiselect_420.png" });
   await p.context().close();
@@ -70,14 +70,14 @@ const SINGLE = { header: "Paper", question: "Which paper?", multiSelect: false, 
 {
   const p = await open([MULTI]);
   await p.locator(".sc-question button", { hasText: "Lint" }).click();
-  await p.locator(".sc-question input").fill("and the docs build");
-  await p.locator(".sc-question input").press("Enter");
+  await p.locator(".sc-question-text").fill("and the docs build");
+  await p.locator(".sc-question-text").press("Enter");
   await p.waitForTimeout(200);
   check("their own words are added to what was chosen", JSON.stringify(await sent(p)) === JSON.stringify([{ q1: { 0: ["Lint", "and the docs build"] } }]), await sent(p));
   await p.context().close();
   const q = await open([MULTI]);
-  await q.locator(".sc-question input").fill("none of these");
-  await q.locator(".sc-question input").press("Enter");
+  await q.locator(".sc-question-text").fill("none of these");
+  await q.locator(".sc-question-text").press("Enter");
   await q.waitForTimeout(200);
   check("their own words alone are an answer", JSON.stringify(await sent(q)) === JSON.stringify([{ q1: { 0: ["none of these"] } }]), await sent(q));
   await q.context().close();
@@ -133,7 +133,7 @@ const SINGLE = { header: "Paper", question: "Which paper?", multiSelect: false, 
   check("280px: every button is 44px or more to a thumb and the page is no wider than the phone", m.heights.length === 5 && m.heights.every((h) => h >= 44) && m.wide <= 0, m);
   await p.locator(".sc-question button", { hasText: "Lint" }).click();
   await p.locator(".sc-question button", { hasText: "Unit tests" }).click();
-  const inside = await p.evaluate(() => { const c = document.querySelector(".sc-approval").getBoundingClientRect(); return [...document.querySelectorAll(".sc-question button, .sc-question input")].every((x) => { const r = x.getBoundingClientRect(); return r.left >= c.left - 1 && r.right <= c.right + 1; }); });
+  const inside = await p.evaluate(() => { const c = document.querySelector(".sc-approval").getBoundingClientRect(); return [...document.querySelectorAll(".sc-question button, .sc-question textarea")].every((x) => { const r = x.getBoundingClientRect(); return r.left >= c.left - 1 && r.right <= c.right + 1; }); });
   check("280px: every choice, the box and Done stay inside the card", inside === true, inside);
   await p.screenshot({ path: "/tmp/hreview/multiselect_280.png" });
   await p.context().close();

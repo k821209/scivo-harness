@@ -182,6 +182,17 @@
   .sc-btn.chosen { background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); opacity: 1 !important; }
   .sc-question.answered .sc-btn:not(.chosen) { opacity: .35; }
+  /* Answering in one's own words. It was the browser's bare text box under
+     the options — 21px, grey, a placeholder for a label and nothing to press
+     (user, 2026-12-08: "다른 의견을 쓰는자리가 눈에 잘 안띈다"). It is a
+     part of the card with a name, drawn in the accent the options are. */
+  .sc-own { margin-top: 12px; }
+  .sc-own label { font-weight: 600; }
+  .sc-own-row { display: flex; gap: 8px; align-items: flex-end; }
+  .sc-question-text { flex: 1; font: inherit; color: var(--ink); background: var(--bg);
+    border: 1.5px solid var(--accent); border-radius: 8px; padding: 6px 10px; max-height: 30vh; resize: none; }
+  .sc-question-text:focus { outline: 2px solid var(--accent); }
+  .sc-question-text:disabled { opacity: .5; }
   .sc-foot { border-top: 1px solid var(--line); padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); position: relative; }
   .sc-row { display: flex; gap: 8px; align-items: flex-end; }
   .sc-input { flex: 1; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
@@ -230,6 +241,7 @@
     .sc-btn { min-height: 44px; }
     .sc-codehead { min-height: 44px; }
     .sc-input { min-height: 44px; font-size: 16px; }
+    .sc-question-text { font-size: 16px; padding: 9px 10px; }
     .sc-attach { display: inline-flex; }
   }
 </style>
@@ -597,6 +609,34 @@
     }
   }
 
+  // The field for an answer in the reader's own words: a label, a box that
+  // grows with what is typed, and — where asked for — a button, since a
+  // phone's keyboard has no Enter one would think to press. Enter is
+  // `onEnter`, except with Shift (a new line) and while a syllable is being
+  // composed: the Enter that finishes a Korean syllable is not the answer's.
+  let ownFields = 0;
+  function ownWordsField(labelText, onEnter, withButton, onInput) {
+    const wrap = document.createElement("div"); wrap.className = "sc-own";
+    const label = document.createElement("label"); label.textContent = labelText;
+    const field = document.createElement("textarea"); field.className = "sc-question-text"; field.rows = 1;
+    field.id = "sc-own-" + (++ownFields); label.htmlFor = field.id;
+    const row = document.createElement("div"); row.className = "sc-own-row"; row.append(field);
+    let button = null;
+    if (withButton) {
+      button = document.createElement("button"); button.className = "sc-btn primary"; button.textContent = "Send"; button.disabled = true;
+      button.onclick = onEnter;
+      row.append(button);
+    }
+    field.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); onEnter(); } });
+    field.addEventListener("input", () => {
+      field.style.height = "auto"; field.style.height = (field.scrollHeight + 3) + "px";
+      if (button) button.disabled = !field.value.trim();
+      if (onInput) onInput();
+    });
+    wrap.append(label, row);
+    return { wrap, field };
+  }
+
   function questionNode(el, ev) {
     el.className = "sc-approval";
     const head = document.createElement("div"); head.className = "sc-q";
@@ -619,8 +659,8 @@
         const row = document.createElement("div"); row.className = "sc-btns";
         const chosen = new Set();
         const done = document.createElement("button"); done.className = "sc-btn primary";
-        const input = document.createElement("input"); input.type = "text";
-        const count = () => { done.textContent = chosen.size ? "Done (" + chosen.size + " chosen)" : "Done"; done.disabled = !chosen.size; };
+        const count = () => { done.textContent = chosen.size ? "Done (" + chosen.size + " chosen)" : "Done"; done.disabled = !chosen.size && !input.value.trim(); };
+        const own = ownWordsField("Or add your own words", () => send(), false, count), input = own.field;
         const buttons = (q.options || []).map((o) => {
           const b = document.createElement("button"); b.className = "sc-btn";
           const text = o.label + (o.description ? "  — " + o.description : "");
@@ -636,21 +676,18 @@
           const all = own ? picked.concat([own]) : picked;
           if (!all.length) return;
           box.classList.add("answered");
-          box.querySelectorAll("button, input").forEach((el) => { el.disabled = true; });
+          box.querySelectorAll("button, textarea").forEach((el) => { el.disabled = true; });
           const line = document.createElement("div"); line.className = "sc-decided"; line.textContent = "✓ " + all.join(", ");
           box.append(line);
           submitQuestionAnswer(ev, qi, all, box);
         };
         done.onclick = send;
-        input.className = "sc-question-text"; input.placeholder = "or add your own words, then Enter";
-        input.style.marginTop = "6px"; input.style.width = "100%";
-        input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (input.value.trim() || chosen.size)) { e.preventDefault(); send(); } });
         const skip = document.createElement("button"); skip.className = "sc-btn danger";
         skip.textContent = "skip this question";
         skip.onclick = () => { markChosen(box, skip, "skipped"); submitQuestionAnswer(ev, qi, null, box); };
         const foot = document.createElement("div"); foot.className = "sc-btns"; foot.append(done, skip);
         count();
-        box.append(hint, row, input, foot);
+        box.append(hint, row, own.wrap, foot);
       } else if (ev.state === "pending") {
         const row = document.createElement("div"); row.className = "sc-btns";
         (q.options || []).forEach((o) => {
@@ -660,16 +697,13 @@
           b.onclick = () => { markChosen(box, b, o.label); submitQuestionAnswer(ev, qi, o.label, box); };
           row.append(b);
         });
-        const input = document.createElement("input"); input.type = "text";
-        input.className = "sc-question-text"; input.placeholder = "or type your own answer, then Enter";
-        input.style.marginTop = "6px"; input.style.width = "100%";
-        input.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" && input.value.trim()) { e.preventDefault(); markChosen(box, null, input.value.trim()); submitQuestionAnswer(ev, qi, input.value.trim(), box); }
-        });
+        const answer = (text) => { markChosen(box, null, text); submitQuestionAnswer(ev, qi, text, box); };
+        const own = ownWordsField("Or answer in your own words", () => { const text = own.field.value.trim(); if (text) answer(text); }, true);
         const skip = document.createElement("button"); skip.className = "sc-btn danger";
         skip.textContent = "skip this question";
         skip.onclick = () => { markChosen(box, skip, "skipped"); submitQuestionAnswer(ev, qi, null, box); };
-        box.append(row, input, skip);
+        const foot = document.createElement("div"); foot.className = "sc-btns"; foot.append(skip);
+        box.append(row, own.wrap, foot);
       } else if (ev.answers && ev.answers[q.question] !== undefined) {
         const s2 = document.createElement("div"); s2.className = "sc-decided";
         s2.textContent = "✓ " + (Array.isArray(ev.answers[q.question]) ? ev.answers[q.question].join(", ") : String(ev.answers[q.question]));
@@ -733,7 +767,7 @@
   const questionDrafts = new Map();
   function markChosen(box, button, label) {
     box.classList.add("answered");
-    box.querySelectorAll("button, input").forEach((el) => { el.disabled = true; });
+    box.querySelectorAll("button, textarea").forEach((el) => { el.disabled = true; });
     if (button) { button.classList.add("chosen"); button.textContent = "✓ " + button.textContent.replace(/^✓ /, ""); }
     const line = document.createElement("div"); line.className = "sc-decided";
     line.textContent = "✓ " + label + (button ? "" : " (your own words)");
@@ -756,7 +790,9 @@
         .catch((e) => {
           // Same as a failed approval: the row must come back, or the harness
           // waits on an answer nobody can give.
-          rows.forEach((r) => { r.classList.remove("answered"); r.querySelectorAll("button, input").forEach((el) => { el.disabled = false; if (!el.hasAttribute("aria-pressed")) el.classList.remove("chosen"); }); r.querySelectorAll(".sc-decided").forEach((d) => d.remove()); });
+          rows.forEach((r) => { r.classList.remove("answered"); r.querySelectorAll("button, textarea").forEach((el) => { el.disabled = false; if (!el.hasAttribute("aria-pressed")) el.classList.remove("chosen"); }); r.querySelectorAll(".sc-decided").forEach((d) => d.remove());
+            // The field says again whether there is anything in it to send.
+            r.querySelectorAll("textarea").forEach((t) => t.dispatchEvent(new Event("input"))); });
           questionDrafts.set(ev.rid, draft);
           alert("Not sent: " + e.message);
         });
