@@ -5,16 +5,26 @@
 // to send, and Enter in the middle of composing a Korean syllable sent too.
 // Not part of pytest. Run:  npm i playwright && node tests/browser/own_answer.spec.mjs
 import { chromium } from "playwright";
-import fs from "node:fs";
+import fs from "node:fs"; import path from "node:path"; import os from "node:os";
 // The page is a fragment; the dashboard it is mounted in supplies the document and its viewport declaration.
 const SOURCE = fs.readFileSync(new URL("../../src/scivo_harness/control_page.html", import.meta.url), "utf8");
 const DOCUMENT = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head><body style="margin:0">' + SOURCE + "</body></html>";
+// And as the dashboard frames it: under the dashboard's own stylesheet, whose
+// reset takes the border and the padding off every text box. That is where
+// the old field was not merely small but invisible — a line of grey words
+// (user, 2026-12-08, a screenshot from a phone). The stylesheet is the
+// dashboard's build, on a machine that has one.
+const DASH_DIR = path.join(os.homedir(), "works/co-scientists-web/apps/web/dist/assets");
+const DASH_CSS = fs.existsSync(DASH_DIR) ? fs.readdirSync(DASH_DIR).find((f) => f.endsWith(".css")) : null;
+const FRAMED = DASH_CSS ? '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>' + fs.readFileSync(path.join(DASH_DIR, DASH_CSS), "utf8")
+  + '</style></head><body><div id="root"><div data-scivo-published>' + SOURCE + "</div></div></body></html>" : null;
+let notAssessed = 0;
 const PAGE = "http://scivo.test/page";
 const b = await chromium.launch({ channel: "chrome", args: ["--no-sandbox"] });
 let failed = 0;
 const check = (name, ok, got) => { console.log(`${ok ? "ok  " : "FAIL"}  ${name}` + (ok ? "" : `   got ${JSON.stringify(got)}`)); if (!ok) failed++; };
 
-async function open(questions, viewport = { width: 420, height: 800 }, touch = false, scheme = "light") {
+async function open(questions, viewport = { width: 420, height: 800 }, touch = false, scheme = "light", framed = false) {
   const ctx = await b.newContext({ viewport, hasTouch: touch, isMobile: touch, colorScheme: scheme });
   const p = await ctx.newPage();
   p.on("pageerror", (e) => { console.log("FAIL  page error " + e.message); failed++; });
@@ -34,7 +44,7 @@ async function open(questions, viewport = { width: 420, height: 800 }, touch = f
     };
     window.scivoReady = Promise.resolve(window.scivo);
   });
-  await p.route(PAGE, (route) => route.fulfill({ contentType: "text/html", body: DOCUMENT }));
+  await p.route(PAGE, (route) => route.fulfill({ contentType: "text/html", body: framed ? FRAMED : DOCUMENT }));
   await p.goto(PAGE, { waitUntil: "load" });
   await p.waitForTimeout(900);
   await p.evaluate((questions) => {
@@ -78,9 +88,11 @@ const look = (p) => p.evaluate(() => {
   };
 });
 
-for (const [name, viewport, touch, scheme] of [["a computer, 1100 wide", { width: 1100, height: 800 }, false, "light"], ["420 wide", { width: 420, height: 800 }, false, "light"], ["a phone, 360 wide", { width: 360, height: 740 }, true, "light"],
+for (const [name, viewport, touch, scheme, framed] of [["a phone, 360 wide, in the dashboard", { width: 360, height: 740 }, true, "light", true], ["a computer, 1100 wide, in the dashboard", { width: 1100, height: 800 }, false, "light", true],
+                                               ["a computer, 1100 wide", { width: 1100, height: 800 }, false, "light"], ["420 wide", { width: 420, height: 800 }, false, "light"], ["a phone, 360 wide", { width: 360, height: 740 }, true, "light"],
                                                ["the Fold's cover, 280 wide", { width: 280, height: 653 }, true, "light"], ["420 wide, dark", { width: 420, height: 800 }, false, "dark"]]) {
-  const p = await open([SINGLE], viewport, touch, scheme); const m = await look(p);
+  if (framed && !FRAMED) { notAssessed++; console.log(`NOT ASSESSED  ${name}: no dashboard build at ${DASH_DIR} — the field under the dashboard's reset was not looked at`); continue; }
+  const p = await open([SINGLE], viewport, touch, scheme, framed); const m = await look(p);
   check(`${name}: the field has a label of its own, above it, that says what it is for`, /your own words/i.test(m.label || "") && m.labelAbove, [m.label, m.labelAbove]);
   check(`${name}: the label is written as text, not as a hint — the page's ink, 13px or more, bold`, m.labelColor === m.ink && m.labelColor !== m.muted && m.labelSize >= 13 && m.labelWeight >= 600, [m.labelColor, m.ink, m.labelSize, m.labelWeight]);
   check(`${name}: the field is drawn as a field — a border in the page's accent, and as tall as a button`, m.border && m.border[0] >= 1 && m.border[1] === m.accent && m.h >= (touch ? 44 : 34) && m.h <= 50, [m.border, m.accent, m.h]);
@@ -188,5 +200,5 @@ for (const [name, viewport, touch, scheme] of [["a computer, 1100 wide", { width
 }
 
 await b.close();
-console.log(failed ? `\n${failed} failed` : "\nall passed");
+console.log(failed ? `\n${failed} failed` : notAssessed ? `\nall that ran passed — ${notAssessed} not assessed` : "\nall passed");
 process.exit(failed ? 1 : 0);
