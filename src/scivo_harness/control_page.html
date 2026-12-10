@@ -115,7 +115,12 @@
   .sc-lightbox { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column;
     background: rgba(12,12,11,.92); color: #f2f1ec; }
   .sc-lightbox[hidden] { display: none; }
-  .sc-lightbox-bar { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 8px; }
+  .sc-lightbox-bar { flex: none; display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 8px; }
+  /* Whether what is up is the copy from the conversation or the file. It
+     takes the room the buttons leave and is cut short before it moves them. */
+  .sc-lightbox-note { margin-right: auto; padding-left: 4px; font-size: 12px; opacity: .85;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sc-lightbox-note.error { color: #ffb86b; opacity: 1; }
   .sc-lightbox-bar button { min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 8px; font: inherit; font-size: 13px;
     color: inherit; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.25); cursor: pointer; }
   .sc-lightbox-stage { flex: 1; display: flex; overflow: auto; overscroll-behavior: contain; padding: 0 8px 8px; }
@@ -271,6 +276,7 @@
   </div>
   <div class="sc-lightbox" id="sc-lightbox" role="dialog" aria-modal="true" aria-label="Picture" hidden>
     <div class="sc-lightbox-bar">
+      <span class="sc-lightbox-note" id="sc-lightbox-note" aria-live="polite"></span>
       <button type="button" id="sc-lightbox-tab" hidden>New tab</button>
       <button type="button" id="sc-lightbox-close" aria-label="Close">✕</button>
     </div>
@@ -412,9 +418,22 @@
   // --------------------------------------------------------------- pictures
   // A picture in the conversation, pressed, is shown large (the user,
   // 2026-12-06). One that is a link stays a link.
-  const lightbox = $("sc-lightbox"), large = $("sc-lightbox-img"), toTab = $("sc-lightbox-tab");
+  const lightbox = $("sc-lightbox"), large = $("sc-lightbox-img"), toTab = $("sc-lightbox-tab"), largeNote = $("sc-lightbox-note");
   let zoomedFrom = null;
+  // A picture the session had to reduce for this document is also stored at
+  // the size it was made, and its reference says where in its title:
+  // `scivo-original:media/<id>.jpg 4000x3000` (the user, 2026-12-10, zoomed
+  // into the copy: "화질이 떨어져보이던데"). The title is the session's text,
+  // which is the model's: only a file directly under media/ is ever asked
+  // for, and the host checks the same thing again.
+  const ORIGINAL = /^scivo-original:(media\/[A-Za-z0-9][A-Za-z0-9._-]{0,120})(?: (\d{1,6})x(\d{1,6}))?$/;
   function zoomable(img) {
+    const title = img.getAttribute("title") || "";
+    if (title.startsWith("scivo-original:")) {
+      const m = ORIGINAL.exec(title);
+      if (m) { img.dataset.full = m[1]; if (m[2]) img.dataset.fullSize = m[2] + "×" + m[3]; }
+      img.removeAttribute("title");      // an address is not something to read off a tooltip
+    }
     if (img.closest("a")) return;
     img.classList.add("sc-zoom"); img.tabIndex = 0; img.title = "Show larger";
   }
@@ -434,18 +453,51 @@
   function behind(off) { for (const el of lightbox.parentElement.children) if (el !== lightbox) el.inert = off; }
   // Shown smaller than it is (a pixel of rounding aside).
   const shrunk = () => large.naturalWidth > large.clientWidth + 1;
+  let showing = 0;                  // which opening this is: a file that arrives late belongs to an earlier one
+  const sayLarge = (text, error) => { largeNote.textContent = text; largeNote.classList.toggle("error", !!error); };
   function showLarge(img) {
-    zoomedFrom = img;
+    zoomedFrom = img; showing++;
     lightbox.classList.remove("actual");
     large.onload = () => lightbox.classList.toggle("can-grow", shrunk());
     large.src = img.currentSrc || img.src; large.alt = img.alt || "";
     toTab.hidden = !tabbable(large.src);
+    sayLarge("");
     lightbox.hidden = false; behind(true);
     $("sc-lightbox-close").focus();
+    fullSize(img, showing);
+  }
+  // The copy is up; now the file, if the session stored one. It is loaded
+  // beside the picture and put in its place when it is all here, so a slow
+  // file is never a blank. Setting the address a second time does not fetch
+  // it a second time: a picture this document has loaded is shown from that.
+  function fullSize(img, mine) {
+    const path = img.dataset.full;
+    if (!path) return;
+    const mineStill = () => mine === showing;      // put away, or another picture up, since
+    if (typeof C.mediaUrl !== "function") {
+      // The dashboard this page sits in was loaded before it could do this.
+      sayLarge("reduced copy — reload the dashboard to see it at full size", true); return;
+    }
+    sayLarge("reduced copy — loading full size…");
+    const failed = (e) => {
+      MEDIA.delete(path);             // so the next press asks again
+      if (mineStill()) sayLarge("reduced copy — full size not available: " + ((e && e.message) || e), true);
+    };
+    if (!MEDIA.has(path)) MEDIA.set(path, Promise.resolve().then(() => C.mediaUrl(path)));
+    MEDIA.get(path).then((url) => {
+      const full = new Image();
+      full.onload = () => {
+        if (!mineStill()) return;
+        large.src = url;
+        sayLarge("full size" + (img.dataset.fullSize ? " · " + img.dataset.fullSize : ""));
+      };
+      full.onerror = () => failed("the file did not load");
+      full.src = url;
+    }, failed);
   }
   function closeLarge() {
     if (lightbox.hidden) return false;
-    lightbox.hidden = true; behind(false);
+    lightbox.hidden = true; behind(false); showing++;
     // The keyboard goes back to the picture — without the log moving to it.
     zoomedFrom.focus({ preventScroll: true });
     return true;

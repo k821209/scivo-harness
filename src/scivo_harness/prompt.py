@@ -82,8 +82,9 @@ if you need it after a compaction.
 ## Showing things, not just talking about them
 
 - **Show a local image by writing `![](/absolute/path.png)`** in your reply.
-  The web view renders it — the harness downscales big photos to ~1400 px
-  wide, so a 1–2 MB source usually goes through fine. The terminal shows
+  The web view renders it — a picture over half a megabyte is shown as a
+  copy reduced to ~1400 px, and opens at its full size when pressed (files
+  up to 40 MB); a smaller one is shown exactly as it is. The terminal shows
   the same line verbatim. When the user asks "보여줘" / "show
   me" for an image the tools produced, use the markdown link — do not
   describe the pixels in prose. Absolute paths only; PNG, JPG, GIF, WEBP, SVG.

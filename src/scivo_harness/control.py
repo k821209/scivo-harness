@@ -69,6 +69,16 @@ VIDEO_UPLOAD_TIMEOUT = 900.0
 # anything else renders as an image that is not there.
 VIDEO_PENDING = "#scivo-video-pending:"
 VIDEO_READY = "#scivo-video:"
+# A picture that had to be reduced for the conversation's document is also
+# stored at the size it was made, where a video goes, and its reference gains
+# a title the page reads: this marker, the path, and the picture's size —
+# `![field](data:… "scivo-original:media/ab12.jpg 4000x3000")`. Pressed, the
+# picture is shown from the copy and then from the file (user, 2026-12-10:
+# zoomed in, "이미지가 화질이 떨어져보이던데"). A page from before this shows the
+# copy as it always did. Every kind that is ever reduced is one
+# `put_page_media` takes (an SVG is not reduced), and the limit is its limit.
+ORIGINAL = "scivo-original:"
+MAX_ORIGINAL_BYTES = 40 * 1024 * 1024
 # Steps tried in order until one fits the cap. A single 1400 px pass was the
 # whole ladder, so anything that did not fit after it was dropped.
 SHRINK_LADDER = ((1400, 85), (1100, 80), (900, 75), (700, 70))
@@ -110,7 +120,8 @@ _MD_IMG = None             # compiled lazily, once
 
 def _inline_local_images(text: str, project_root: Path,
                          extra_roots: tuple[str, ...] = (),
-                         room: int | None = None) -> str:
+                         room: int | None = None,
+                         reduced: list[dict[str, Any]] | None = None) -> str:
     """Rewrite `![alt](local/path.png)` to a data URI so the page can show it.
 
     The page runs on an https origin and cannot fetch file:// paths, so
@@ -128,6 +139,14 @@ def _inline_local_images(text: str, project_root: Path,
     the document it will be written into. Each image is shrunk to fit what
     remains, so a second picture arrives smaller rather than not at all; one
     that cannot be made to fit keeps its plain reference and says why.
+
+    A picture that already fits goes in as its own bytes. It used to be
+    re-encoded whatever its size: a 102 KB screenshot saved as PNG came out a
+    215 KB JPEG with its text blurred, and a small animation came out still.
+
+    `reduced` collects the ones that did NOT go in as their own bytes —
+    `{reference, path, name, size, pixels}` — for the caller to store at full
+    size (`Control._stage_originals`).
     """
     global _MD_IMG
     if _MD_IMG is None:
@@ -177,7 +196,9 @@ def _inline_local_images(text: str, project_root: Path,
         if room is not None:
             # Base64 is 4 bytes for every 3; 120 is the markdown around it.
             cap = min(cap, max(0, (room - spent - 120) * 3 // 4))
-        data, mime, note = _shrink_for_web(data, mime, path.suffix.lower(), cap)
+        note, raw = None, data
+        if original > cap:
+            data, mime, note = _shrink_for_web(data, mime, path.suffix.lower(), cap)
         if len(data) > cap or added + len(data) > MAX_INLINE_BYTES:
             hint = "" if note is None else f" — {note}"
             if cap < MAX_IMG_BYTES and len(data) <= MAX_IMG_BYTES:
@@ -192,9 +213,24 @@ def _inline_local_images(text: str, project_root: Path,
         caption = f"{alt}" if alt else path.name
         uri = f"![{caption}](data:{mime};base64,{base64.b64encode(data).decode('ascii')})"
         spent += len(uri)
+        if reduced is not None and data is not raw:
+            reduced.append({"reference": uri, "path": path, "name": path.name,
+                            "size": original, "pixels": _pixels_as_shown(path)})
         return uri
 
     return _MD_IMG.sub(sub, text)
+
+
+def _pixels_as_shown(path: Path) -> tuple[int, int] | None:
+    """Width and height as a browser shows the file: a photograph taken with
+    the phone on its side is stored lying down, with a note of which way is up."""
+    try:
+        from PIL import Image
+        with Image.open(path) as img:
+            w, h = img.size
+            return (h, w) if img.getexif().get(0x0112) in (5, 6, 7, 8) else (w, h)
+    except Exception:  # noqa: BLE001 — a size nobody could read is a size not said
+        return None
 
 
 def _stage_local_videos(text: str, project_root: Path, extra_roots: tuple[str, ...],
@@ -318,6 +354,10 @@ def _shrink_for_web(data: bytes, mime: str, suffix: str,
     try:
         img = Image.open(_io.BytesIO(data))
         img.load()
+        # The copy is re-encoded without the camera's note of which way is up,
+        # so it is turned here: a photograph taken sideways lay on its side.
+        from PIL import ImageOps
+        img = ImageOps.exif_transpose(img)
         # Transparency is the only reason to pay PNG's size for a photograph.
         keeps_alpha = (img.mode in ("RGBA", "LA")
                        or (img.mode == "P" and "transparency" in img.info))
@@ -1267,10 +1307,13 @@ class Control:
     def end_assistant(self) -> None:
         if self._assistant is not None:
             event = self.events[self._assistant]
+            reduced: list[dict[str, Any]] = []
             event["text"] = _inline_local_images(
                 event["text"], self.config.root, self.extra_roots,
-                room=CHUNK_DOC_BUDGET - self._chunk_bytes(self._assistant // CHUNK))
+                room=CHUNK_DOC_BUDGET - self._chunk_bytes(self._assistant // CHUNK),
+                reduced=reduced)
             self._stage_videos(self._assistant)
+            self._stage_originals(self._assistant, reduced)
             event["done"] = True
             self._touch(self._assistant)
             self._assistant = None
@@ -1327,6 +1370,58 @@ class Control:
         text = event["text"]
         for pending, settled in swaps:
             text = text.replace(pending, settled, 1)
+        event["text"] = text
+        self._touch(index)
+
+    def _stage_originals(self, index: int, reduced: list[dict[str, Any]]) -> None:
+        """Start storing, at full size, the pictures a finished reply shows reduced."""
+        if self.link is None or not reduced:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return                      # nothing to run an upload on: the copy is what there is
+        task = loop.create_task(self._upload_originals(index, reduced), name="scivo-control-picture")
+        self._media_tasks.add(task)
+        task.add_done_callback(self._media_tasks.discard)
+
+    async def _upload_originals(self, index: int, reduced: list[dict[str, Any]]) -> None:
+        """Upload each, then write the reply once with where they are.
+
+        The copy is already on the page and stays whatever happens here: a
+        reference that gains a title on success, or a line under it saying why
+        the file could not be had."""
+        done: dict[str, Any] = {}             # path -> outcome: one upload per file
+        swaps: list[tuple[str, str]] = []
+        for item in reduced:
+            reference, key = item["reference"], str(item["path"])
+            why = None
+            if item["size"] > MAX_ORIGINAL_BYTES:
+                why = (f"the file is {_megabytes(item['size'])}, over the "
+                       f"{_megabytes(MAX_ORIGINAL_BYTES)} limit for one picture")
+            else:
+                if key not in done:
+                    done[key] = await self._put_media(item["path"])
+                outcome = done[key]
+                where = _media_path(outcome.first) if outcome.ok else None
+                if where:
+                    size = "" if item["pixels"] is None else " {}x{}".format(*item["pixels"])
+                    swaps.append((reference, f'{reference[:-1]} "{ORIGINAL}{where}{size}")'))
+                    continue
+                why = outcome.error or "the upload answered without saying where the file is"
+                if ("put_page_media" in why and "nknown tool" in why) or (
+                        "a page plays" in why and "shows" not in why):
+                    why = ("the Scivo MCP installed here is older than full-size pictures in "
+                           "the chat — update it (/update) and restart the session")
+            swaps.append((reference, f"{reference}\n\n_[{item['name']}: shown reduced — full size "
+                                     f"not available in the web view: {why}]_"))
+        event = self.events[index]
+        text = event["text"]
+        # The same picture under the same caption twice can be one reference
+        # string twice. That is one swap, made wherever the string is — taken
+        # twice, the reason for having no file would be written under itself.
+        for was, now in dict.fromkeys(swaps):
+            text = text.replace(was, now)
         event["text"] = text
         self._touch(index)
 

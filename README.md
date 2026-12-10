@@ -703,8 +703,15 @@ queued for — and the second line is usually the correction to the first
 
 An image pasted or produced in a session is inlined into the transcript as
 base64, so it has to be small enough to sit inside a Firestore document (1 MB)
-with room for the third that base64 adds. Pillow, if installed, downscales to
-fit: it steps 1400 → 1100 → 900 → 700 px until the result is under 500 KB.
+with room for the third that base64 adds. A picture that already fits goes in
+as its own bytes. One that does not is reduced, when Pillow is installed: it
+steps 1400 → 1100 → 900 → 700 px until the result is under 500 KB.
+
+A reduced picture can still be opened at the size it was made. The file (PNG,
+JPEG, WebP or GIF, up to 40 MB) is uploaded under the session's page, where a
+video goes, and the reference gains a title saying where it is; pressed, the
+picture is shown from the copy at once and from the file when it has loaded.
+If the file could not be stored, a line under the picture says why.
 
 The output format follows the image, not the filename. A photograph is JPEG
 even when it is named `.png` — re-encoding one as PNG keeps it at 1.4 MB where
