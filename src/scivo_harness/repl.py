@@ -71,6 +71,7 @@ LOCAL_COMMANDS = {
     "/tools": "which scivo tools this profile loaded",
     "/profile": "narrow or widen the scivo tools this session carries — on its own it lists them, numbered",
     "/context": "how much of the context window is in use, and what fills it",
+    "/tokens": "where this session's tokens went so far — calls, context sizes, compactions, tool searches",
     "/paste": "attach the image on the clipboard to your next message",
     "/img": "attach an image file to your next message: /img <path>  (a bare image path does too)",
     "/compact": "summarise the conversation so far and carry on with a shorter one",
@@ -1535,6 +1536,14 @@ class Repl:
             else:
                 print(ui.dim("  nothing blocked this session."))
             print(ui.dim(f"  analysis-shaped shell commands: {rails.adhoc_runs}\n"))
+        elif command == "/tokens":
+            # Read from the file Claude Code keeps beside this conversation:
+            # nothing else on this machine or off it holds the counts.
+            from . import sessions as session_log, tokens
+            print()
+            for text in tokens.of_session(self.session_id, session_log.transcript_path):
+                print(f"  {text}")
+            print()
         elif command == "/session":
             if self.session_id:
                 print(f"\n  {self.session_id}")

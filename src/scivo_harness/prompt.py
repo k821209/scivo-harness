@@ -417,6 +417,31 @@ def _tool_note(plan: ToolPlan, guide: str | None = None) -> str:
     return "\n".join(lines)
 
 
+# Counted over one research session (2026-12-12): 88 searches, 34 of them
+# for one tool, 8% of what the session used; 175 of the 178 repeat requests
+# for a tool came after a compaction. Marking the most-called tools to load
+# from the start (`anthropic/alwaysLoad`) was measured as well and LOSES: the
+# definitions are then read on every call, and a search goes away only when
+# every tool it names is marked. So this is said, not built — and whether it
+# is followed shows in `scivo tokens` (searches, and tools named per search).
+LOADING = """
+## Loading tools
+
+Most scivo tools are named in this session and not loaded: `ToolSearch` loads
+one by name. Each search is a whole call that re-reads the conversation, and
+whenever the conversation is summarised every loaded tool is dropped again.
+So load them in groups. When you need a tool, name with it the others you
+expect to call for the rest of the task — the skill you are following lists
+its tools — in one query, `select:a,b,c`, not one query per tool.
+""".strip()
+
+
+def _loading_note(plan: ToolPlan) -> str:
+    # A local model's kit is loaded whole and has no ToolSearch; a session
+    # with no scivo tools has nothing to load.
+    return "" if plan.lean or not plan.kept else LOADING
+
+
 def build(
     briefing: Briefing,
     plan: ToolPlan,
@@ -428,6 +453,10 @@ def build(
     note = _tool_note(plan, guide)
     if note:
         parts.append(note)
+
+    loading = _loading_note(plan)
+    if loading:
+        parts.append(loading)
 
     # No tools, no guide: both guides are instructions for calling tools this
     # session does not have.

@@ -602,6 +602,24 @@ def context_window(provider: Provider, timeout: float = 5.0) -> int | None:
 
 
 def prepare(provider: Provider, timeout: float = 30.0, *, api_billing: bool = False) -> Endpoint:
+    """What a session connects to, with the window its conversation is
+    compacted at (`compaction`) — here, because a launch and a `/model`
+    switch both come through here and nothing else starts a CLI."""
+    from . import compaction
+
+    endpoint = _connect(provider, timeout, api_billing=api_billing)
+    try:
+        extra, said = compaction.for_session(
+            provider.has_endpoint, {**os.environ, **endpoint.env})
+    except ValueError as exc:
+        raise ProviderError(f"{compaction.SETTING}: {exc}") from None
+    endpoint.env.update(extra)
+    if said:
+        endpoint.note = f"{endpoint.note} {said}" if endpoint.note else said
+    return endpoint
+
+
+def _connect(provider: Provider, timeout: float = 30.0, *, api_billing: bool = False) -> Endpoint:
     """Resolve a provider into environment for Claude Code, fixing what can be fixed.
 
     A local server whose chat template rejects mid-conversation system messages

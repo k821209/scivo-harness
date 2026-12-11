@@ -362,6 +362,53 @@ the model, so a conversation already past the window cannot be compacted out of
 it — `/clear` is the way out, and the old conversation stays in
 `scivo sessions`.
 
+
+## Where a session's tokens go
+
+Every call re-reads the whole conversation, so how large it may grow before it
+is summarised is most of what a long session uses. scivo starts Claude Code
+with a 300k window on Anthropic's models (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`),
+which compacts at about 267k.
+
+```
+scivo --compact-at 250k      this run: 400000, 1M … or `off` to leave it to Claude Code
+SCIVO_COMPACT_AT=250k        every run from this shell
+/context                     the threshold in force, inside a session
+```
+
+Why 300k: two sessions' own calls were replayed under other windows
+(2026-12-12). Against a 400k window, 300k used 12–13% less and compacted 1.6
+times as often; 250k 16% less and 2.4 times as often; 200k no less than 250k,
+4.5 times as often; 1M 81–91% more. After a compaction about 110k comes
+straight back (the prompt, the tools, the summary), so below 250k the
+summaries cost what the shorter context saves — and a summary is where detail
+is lost, which was not measured. A window you exported yourself is left alone,
+a provider with its own endpoint keeps the window its server reports, and
+anything other than the default is said when the session starts.
+
+```
+scivo tokens                 this project's sessions on this machine, last 14 days
+scivo tokens --days 3        (0 for all time)
+/tokens                      the session you are in
+```
+
+The counts exist only in the file Claude Code keeps beside each conversation,
+on the machine the session ran on; the web page's log carries turns and a
+dollar figure that is 0 on a subscription. So a session is measured where it
+ran. The report gives calls, prompts, use by kind (cache read, cache write,
+output), context sizes, compactions and the context before and after them,
+whole-context rewrites after a pause, calls per prompt, tool searches, and
+what calls were for — numbers and tool names, never what was said. One unit is
+one uncached input token; the weights are the ratios of the published prices,
+not a bill.
+
+A session is also told to load its tools in groups: a `ToolSearch` is a whole
+call, every loaded tool is dropped again at a compaction, and in one research
+session 34 of 88 searches fetched a single tool. `scivo tokens` shows whether
+that is followed (searches per compaction, tools named per search). Marking
+the most-called tools to load from the start was measured and costs more than
+it saves, so it is not done.
+
 ## Driving a session from the web — `/scivo-control`
 
 Inside a running `scivo`, type `/scivo-control`. It prints a link, and the

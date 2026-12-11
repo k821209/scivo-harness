@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import os
 import sys
 
 from . import ui
@@ -65,6 +66,25 @@ def _profile_arg(value: str) -> str:
         raise argparse.ArgumentTypeError(str(exc)) from None
 
 
+def _compact_arg(value: str) -> str:
+    from . import compaction
+
+    try:
+        compaction.parse(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+    return value
+
+
+def _compact_setting(args: argparse.Namespace) -> None:
+    """The flag is the setting, for this process and the CLIs it starts —
+    one place to read it from, whether a session launches or changes model."""
+    if getattr(args, "compact_at", None):
+        from . import compaction
+
+        os.environ[compaction.SETTING] = args.compact_at
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scivo", description="A command-line harness for the Scivo research co-scientist."
@@ -102,6 +122,11 @@ def _parser() -> argparse.ArgumentParser:
                         help="default asks you (interactive) or explains why it cannot (run)")
     parser.add_argument("--no-guide", action="store_true",
                         help="skip the project guide in the system prompt")
+    parser.add_argument("--compact-at", default=None, type=_compact_arg, metavar="TOKENS",
+                        help="the window the conversation is summarised at: 250k, "
+                             "400000, 1M, or `off` to leave it to Claude Code "
+                             "(default: 300k on Anthropic's models; $SCIVO_COMPACT_AT "
+                             "says the same for every run)")
     parser.add_argument("--budget", type=float, default=None, metavar="USD",
                         help="stop the session when spend reaches this")
     parser.add_argument("--resume", metavar="SESSION",
@@ -115,6 +140,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("chat", help="interactive session (default)")
     sub.add_parser("status", help="run the session-start protocol and print it; no model call")
     sub.add_parser("sessions", help="list this project's sessions, most recent first")
+    spent = sub.add_parser("tokens", help="where this project's sessions spent their tokens, "
+                                          "from this machine's own records")
+    spent.add_argument("--days", type=float, default=None, metavar="N",
+                       help="only calls in the last N days (default 14; 0 for all time)")
     login = sub.add_parser("login", help="sign in to Claude (runs Claude Code's own login)",
                            add_help=False)
     login.add_argument("rest", nargs=argparse.REMAINDER)
@@ -712,6 +741,24 @@ async def _sessions(args) -> int:
     return 0
 
 
+async def _tokens(args) -> int:
+    """Numbers and tool names from the session files on THIS machine — a
+    session that ran elsewhere is measured there, by this same command."""
+    from . import compaction, sessions as session_log, tokens
+
+    config = load()
+    found = session_rows(config.root, limit=None)
+    if not found:
+        print(ui.dim(f"No sessions recorded for {config.root} on this machine."))
+        return 1
+    days = tokens.DAYS if args.days is None else args.days
+    for line in tokens.report([(row.session_id[:8], session_log.transcript_path(row.session_id))
+                               for row in found], days=days):
+        print(line)
+    print(ui.dim(compaction.in_force(os.environ)))
+    return 0
+
+
 async def _resume(args) -> int:
     config = load()
     target = args.target
@@ -1056,6 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
     if raw[:1] in (["login"], ["logout"]):
         return _auth(raw[0], raw[1:])
     args = _parser().parse_args(argv)
+    _compact_setting(args)
     try:
         args.provider, args.provider_reason = chosen_name(find_root(), args.provider)
     except Exception:  # noqa: BLE001 - resolution problems surface where the provider is used
@@ -1069,6 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
         "update": _update,
         "setup": _setup,
         "sessions": _sessions,
+        "tokens": _tokens,
         "resume": _resume,
         "run": lambda a: _chat(a, " ".join(a.prompt)),
         "chat": _chat,
