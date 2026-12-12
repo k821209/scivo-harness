@@ -51,3 +51,15 @@ def _netlog_to_tmp(tmp_path, monkeypatch):
     ~/.co-scientist/net.log, which exists to answer a question about REAL
     traffic; a test run must not add to it."""
     monkeypatch.setenv("SCIVO_NETLOG_PATH", str(tmp_path / "net.log"))
+
+
+@_pytest.fixture(autouse=True)
+def _no_compaction_window_from_the_session(monkeypatch):
+    """A harness session sets CLAUDE_CODE_AUTO_COMPACT_WINDOW for the CLI it
+    starts, and the shell of that session — where these tests are run by the
+    agent maintaining them — inherits it. A test that asks what a session is
+    told at its start then saw "your own window is in force" and failed there
+    while passing in CI (2026-12-12, two tests of the routing note). A test
+    that wants either variable sets it itself."""
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    monkeypatch.delenv("SCIVO_COMPACT_AT", raising=False)

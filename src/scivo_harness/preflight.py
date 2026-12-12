@@ -19,6 +19,8 @@ from .config import ScivoConfig
 from .scivo_mcp import ScivoClient, ToolOutcome
 
 MEMORY_BUDGET = 6000  # chars; memory is a curated digest, not a log
+ARCHIVE_SHOWN = 30    # entries of the memory archive's index, newest first
+ARCHIVE_LINE = 220    # chars of one entry's summary
 NOTE_BUDGET = 400
 # A server this project has no working directory or dataset on gets the first
 # line of its notes; one it does gets them to NOTE_BUDGET. The registry is the
@@ -76,6 +78,13 @@ class PaperBrief:
 class Briefing:
     identity: dict[str, Any] = field(default_factory=dict)
     memory: str = ""
+    # Where the memory is cut. The MCP says how much a briefing carries
+    # (`briefing_chars`), so the number is in one place; an install that does
+    # not say leaves this one.
+    memory_budget: int = MEMORY_BUDGET
+    # The index of what was moved out of the memory. None: the MCP did not
+    # say — an install from before the archive existed — which is not "empty".
+    memory_archive: list[Any] | None = None
     skills: str = ""
     decisions: list[Any] = field(default_factory=list)
     papers: list[PaperBrief] = field(default_factory=list)
@@ -184,6 +193,12 @@ async def gather(client: ScivoClient, config: ScivoConfig) -> Briefing:
         client.call("list_project_workdirs"),
     )
     brief.memory = _doc_content(memory)
+    said = memory.first if isinstance(memory.first, dict) else {}
+    budget = said.get("briefing_chars")
+    if type(budget) is int and budget > 0:
+        brief.memory_budget = budget
+    if isinstance(said.get("archive"), list):
+        brief.memory_archive = said["archive"]
     brief.skills = _doc_content(skills)
     brief.decisions = decisions.items
     brief.servers = [s for s in servers.items if _get(s, "active", True) is not False]
@@ -302,6 +317,41 @@ def machine_section(identity: dict[str, Any]) -> list[str]:
     return out
 
 
+def memory_section(brief: Briefing) -> list[str]:
+    """The memory, with the place it was cut said in words, and the archive's
+    index under it. Notes are appended at the end of the memory, so a cut
+    leaves out the newest — which a count of characters after the last word
+    did not tell anyone."""
+    out = ["", "## Project memory", ""]
+    text, budget = brief.memory, brief.memory_budget
+    if not text.strip():
+        out.append("_empty — nothing durable recorded yet._")
+    elif len(text) <= budget:
+        out.append(text)
+    else:
+        move = ("" if brief.memory_archive is None else
+                ", and offer to move what is no longer current to the archive "
+                "(`archive_project_memory`) — show the user what you would move "
+                "before moving it")
+        out += [text[:budget].rstrip() + " …", "",
+                f"_**Cut here: the first {budget:,} of {len(text):,} characters.** "
+                "Notes are appended at the end, so what is missing is the NEWEST. "
+                f"Call `get_project_memory()` before relying on the memory{move}._"]
+    entries = brief.memory_archive or []
+    if entries:
+        out += ["", f"### Memory archive — moved out of the memory, not deleted ({len(entries)})", "",
+                "One line an entry; `read_memory_archive(entry_id)` for its text. Read "
+                "these before concluding the project never looked at something.", ""]
+        for entry in entries[:ARCHIVE_SHOWN]:
+            out.append(f"- `{_get(entry, 'id') or '?'}` **{_get(entry, 'title') or ''}** — "
+                       f"{_clip(_get(entry, 'summary') or '', ARCHIVE_LINE)}")
+        if len(entries) > ARCHIVE_SHOWN:
+            out.append(f"- …and {len(entries) - ARCHIVE_SHOWN} older entr"
+                       f"{'y' if len(entries) - ARCHIVE_SHOWN == 1 else 'ies'} not shown — "
+                       "`list_memory_archive()`.")
+    return out
+
+
 def pipelines_section(identity: dict[str, Any]) -> list[str]:
     """The account's registered pipelines, one line each, from whoami's
     `pipelines` — in the briefing so that they are in front of the model for
@@ -391,9 +441,7 @@ def to_markdown(brief: Briefing) -> str:
         )
     out += machine_section(brief.identity)
 
-    out += ["", "## Project memory", ""]
-    out.append(_clip(brief.memory, MEMORY_BUDGET) if brief.memory.strip()
-               else "_empty — nothing durable recorded yet._")
+    out += memory_section(brief)
 
     if brief.skills.strip():
         out += ["", "## Project playbook (Memory tab, follow for this project)", "",
