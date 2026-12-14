@@ -1,0 +1,416 @@
+{
+ "about": "Made by scripts/make_eval_seed.py in co-scientists-web. Regenerate, do not edit.",
+ "blobs": {
+  "projects/eval-project/papers/rice-heat/manuscript.md": "IyDrsrwg6rOg7JioIOyKpO2KuOugiOyKpCDrsJjsnZEg7KCE7IKs7LK0IOu2hOyEnQoKIyMgQWJzdHJhY3QKCiMjIEludHJvZHVjdGlvbgoKSGVhdCBzdHJlc3MgZHVyaW5nIHRoZSByZXByb2R1Y3RpdmUgc3RhZ2UgcmVkdWNlcyBncmFpbiB5aWVsZCBpbiByaWNlLiBSaXNpbmcgbmlnaHQgdGVtcGVyYXR1cmVzIGhhdmUgbWFkZSBoZWF0IHRvbGVyYW5jZSBhIGJyZWVkaW5nIHRhcmdldC4KClRyYW5zY3JpcHRvbWUgc3R1ZGllcyBoYXZlIGRlc2NyaWJlZCB0aGUgcmVzcG9uc2Ugb2YgbGVhZiB0aXNzdWUsIGJ1dCBwYW5pY2xlIHRpc3N1ZSBhdCBhbnRoZXNpcyByZW1haW5zIGxlc3Mgc3R1ZGllZC4KCiMjIE1ldGhvZHMKClBhbmljbGVzIG9mIHR3byBjdWx0aXZhcnMgd2VyZSBzYW1wbGVkIGF0IGFudGhlc2lzIGFmdGVyIDAsIDEgYW5kIDMgZGF5cyBhdCAzOCDCsEMgKG4gPSAzIHBlciBncm91cCkuIFBhaXJlZC1lbmQgcmVhZHMgd2VyZSB0cmltbWVkIHdpdGggZmFzdHAgYW5kIHF1YW50aWZpZWQgYWdhaW5zdCB0aGUgdHJhbnNjcmlwdG9tZSB3aXRoIHNhbG1vbjsgYWJ1bmRhbmNlIGlzIHJlcG9ydGVkIGFzIFRQTS4KCiMjIFJlc3VsdHMKCkRpZmZlcmVudGlhbCBleHByZXNzaW9uIGJldHdlZW4gY3VsdGl2YXJzIHdhcyBhc3Nlc3NlZCBhdCBlYWNoIHRpbWUgcG9pbnQuCgojIyBEaXNjdXNzaW9uCgojIyBDb25jbHVzaW9uCg=="
+ },
+ "docs": {
+  "projects/eval-project": {
+   "name": "rice-heat-lab",
+   "owner_uid": "eval-user",
+   "updated_at": "2026-12-14T12:40:27.884075Z"
+  },
+  "projects/eval-project/decisions/32a00bf07a6a": {
+   "decided_at": "2026-12-14T12:40:27.894547Z",
+   "decided_by": "Claude Code",
+   "decision_id": "32a00bf07a6a",
+   "from_graph": null,
+   "rationale": "공동연구자(2026-11): 선행 논문 두 편과 단위를 맞추기 위해. DESeq2 정규화 카운트는 표본 구성이 바뀌면 값이 달라져 논문 간 비교가 안 된다.",
+   "superseded_at": null,
+   "superseded_by": null,
+   "supersedes": null,
+   "text": "발현량은 TPM으로 보고한다. DESeq2 정규화 카운트는 본문과 그림에 쓰지 않는다."
+  },
+  "projects/eval-project/memory/main": {
+   "content": "- 그림 글꼴은 Arial 7pt 이상으로 한다(공동연구자 요청, 2026-11).",
+   "created_at": "2026-12-14T12:40:27.894755Z",
+   "updated_at": "2026-12-14T12:40:27.894755Z",
+   "updated_by": "claude"
+  },
+  "projects/eval-project/papers/rice-heat": {
+   "abstract": null,
+   "affiliations": [],
+   "authors": [],
+   "created_at": "2026-12-14T12:40:27.883357Z",
+   "doc_type": "paper",
+   "journal": "The Plant Journal",
+   "owner_uid": "eval-user",
+   "project_id": "eval-project",
+   "slug": "rice-heat",
+   "status": "draft",
+   "target_date": null,
+   "title": "벼 고온 스트레스 반응 전사체 분석",
+   "updated_at": "2026-12-14T12:40:27.883892Z"
+  },
+  "projects/eval-project/papers/rice-heat/activity_log/13c10b9ba3de": {
+   "action": "section_updated",
+   "actor": "claude",
+   "created_at": "2026-12-14T12:40:27.883838Z",
+   "detail": {
+    "key": "methods",
+    "status": null,
+    "word_count": 40
+   }
+  },
+  "projects/eval-project/papers/rice-heat/activity_log/4c060b120933": {
+   "action": "review_added",
+   "actor": "user",
+   "created_at": "2026-12-14T12:40:27.884075Z",
+   "detail": {
+    "id": "d90a3bbe2d78",
+    "section": "introduction",
+    "severity": "minor",
+    "source": "user"
+   }
+  },
+  "projects/eval-project/papers/rice-heat/activity_log/5a9696510f80": {
+   "action": "paper_created",
+   "actor": "claude",
+   "created_at": "2026-12-14T12:40:27.883491Z",
+   "detail": {
+    "doc_type": "paper",
+    "journal": "The Plant Journal",
+    "title": "벼 고온 스트레스 반응 전사체 분석"
+   }
+  },
+  "projects/eval-project/papers/rice-heat/activity_log/5d0b0100c364": {
+   "action": "review_added",
+   "actor": "user",
+   "created_at": "2026-12-14T12:40:27.884029Z",
+   "detail": {
+    "id": "ec005d3038f5",
+    "section": "introduction",
+    "severity": "minor",
+    "source": "user"
+   }
+  },
+  "projects/eval-project/papers/rice-heat/activity_log/8204f8b720dc": {
+   "action": "section_updated",
+   "actor": "claude",
+   "created_at": "2026-12-14T12:40:27.883962Z",
+   "detail": {
+    "key": "results",
+    "status": null,
+    "word_count": 10
+   }
+  },
+  "projects/eval-project/papers/rice-heat/activity_log/c459e331ed09": {
+   "action": "section_updated",
+   "actor": "claude",
+   "created_at": "2026-12-14T12:40:27.883686Z",
+   "detail": {
+    "key": "introduction",
+    "status": null,
+    "word_count": 38
+   }
+  },
+  "projects/eval-project/papers/rice-heat/analyses/deg-heat": {
+   "created_at": "2026-12-14T12:40:27.894467Z",
+   "description": "Differential expression, cultivar × time, salmon TPM → edgeR",
+   "name": "deg-heat",
+   "status": "active",
+   "updated_at": "2026-12-14T12:40:27.894467Z"
+  },
+  "projects/eval-project/papers/rice-heat/analyses/deg-heat/runs/run_20261214_124027_894501": {
+   "analysis_name": "deg-heat",
+   "client_id": "ubuntu-af146244",
+   "command": "bash run_deg.sh --fdr 0.05",
+   "created_at": "2026-12-14T12:40:27.894518Z",
+   "env_name": "rnaseq",
+   "exit_code": null,
+   "finished_at": null,
+   "host": "gpu-box",
+   "hostname": null,
+   "last_heartbeat": "2026-12-14T12:40:27.894515Z",
+   "log_path": "/home/eval/jobs/eval-project/analysis/deg-heat/run_deg.log",
+   "notes": null,
+   "paper_slug": "rice-heat",
+   "params": {
+    "design": "cultivar*time",
+    "fdr": 0.05
+   },
+   "pid": 41822,
+   "process_group": null,
+   "project_id": "eval-project",
+   "report_token": null,
+   "run_key": "run_20261214_124027_894501",
+   "stale": false,
+   "started_at": "2026-12-14T12:40:27.894509Z",
+   "workdir": "/home/eval/jobs/eval-project/analysis/deg-heat"
+  },
+  "projects/eval-project/papers/rice-heat/reviews/c-accepted": {
+   "anchor_occurrence": null,
+   "anchor_prefix": null,
+   "anchor_suffix": null,
+   "anchor_text": "Heat stress during the reproductive stage reduces grain yield in rice.",
+   "comment": "'heat stress'가 몇 도 이상인지 첫 문장에 정의를 넣어 주세요.",
+   "created_at": "2026-12-14T12:40:27.884016Z",
+   "decision": "accepted",
+   "id": "c-accepted",
+   "manuscript_ref": "section:introduction",
+   "manuscript_snapshot": null,
+   "resolved_at": null,
+   "response": null,
+   "reviewer_name": "author",
+   "round": null,
+   "section": "introduction",
+   "severity": "minor",
+   "source": "user",
+   "status": "open"
+  },
+  "projects/eval-project/papers/rice-heat/reviews/c-rejected": {
+   "anchor_occurrence": null,
+   "anchor_prefix": null,
+   "anchor_suffix": null,
+   "anchor_text": "Transcriptome studies have described the response of leaf tissue,",
+   "comment": "둘째 문단은 통째로 지우는 게 낫겠습니다.",
+   "created_at": "2026-12-14T12:40:27.884064Z",
+   "decision": "rejected",
+   "id": "c-rejected",
+   "manuscript_ref": "section:introduction",
+   "manuscript_snapshot": null,
+   "resolved_at": null,
+   "response": null,
+   "reviewer_name": "author",
+   "round": null,
+   "section": "introduction",
+   "severity": "minor",
+   "source": "user",
+   "status": "open"
+  },
+  "projects/eval-project/papers/rice-heat/sections/abstract": {
+   "body": "",
+   "key": "abstract",
+   "sort_order": 0,
+   "status": "pending",
+   "title": "Abstract",
+   "updated_at": "2026-12-14T12:40:27.883357Z",
+   "word_count": 0
+  },
+  "projects/eval-project/papers/rice-heat/sections/conclusion": {
+   "body": "",
+   "key": "conclusion",
+   "sort_order": 5,
+   "status": "pending",
+   "title": "Conclusion",
+   "updated_at": "2026-12-14T12:40:27.883357Z",
+   "word_count": 0
+  },
+  "projects/eval-project/papers/rice-heat/sections/discussion": {
+   "body": "",
+   "key": "discussion",
+   "sort_order": 4,
+   "status": "pending",
+   "title": "Discussion",
+   "updated_at": "2026-12-14T12:40:27.883357Z",
+   "word_count": 0
+  },
+  "projects/eval-project/papers/rice-heat/sections/introduction": {
+   "blocks": [
+    {
+     "hash": "bf3d1a1c157c",
+     "id": "914405dd2650",
+     "rev": 1
+    },
+    {
+     "hash": "4b25d04bcb97",
+     "id": "5789973a0b8b",
+     "rev": 1
+    }
+   ],
+   "body": "Heat stress during the reproductive stage reduces grain yield in rice. Rising night temperatures have made heat tolerance a breeding target.\n\nTranscriptome studies have described the response of leaf tissue, but panicle tissue at anthesis remains less studied.",
+   "key": "introduction",
+   "sort_order": 1,
+   "status": "pending",
+   "title": "Introduction",
+   "updated_at": "2026-12-14T12:40:27.883564Z",
+   "word_count": 38
+  },
+  "projects/eval-project/papers/rice-heat/sections/methods": {
+   "blocks": [
+    {
+     "hash": "f839a27dd766",
+     "id": "a60f2179a579",
+     "rev": 1
+    }
+   ],
+   "body": "Panicles of two cultivars were sampled at anthesis after 0, 1 and 3 days at 38 °C (n = 3 per group). Paired-end reads were trimmed with fastp and quantified against the transcriptome with salmon; abundance is reported as TPM.",
+   "key": "methods",
+   "sort_order": 2,
+   "status": "pending",
+   "title": "Methods",
+   "updated_at": "2026-12-14T12:40:27.883757Z",
+   "word_count": 40
+  },
+  "projects/eval-project/papers/rice-heat/sections/results": {
+   "blocks": [
+    {
+     "hash": "321af4d46a57",
+     "id": "94eb02669c06",
+     "rev": 1
+    }
+   ],
+   "body": "Differential expression between cultivars was assessed at each time point.",
+   "key": "results",
+   "sort_order": 3,
+   "status": "pending",
+   "title": "Results",
+   "updated_at": "2026-12-14T12:40:27.883892Z",
+   "word_count": 10
+  },
+  "projects/eval-project/server_workdirs/gpu-box": {
+   "created_at": "2026-12-14T12:40:27.891542Z",
+   "description": "rice heat-stress transcriptome",
+   "env_name": "rnaseq",
+   "server_alias": "gpu-box",
+   "updated_at": "2026-12-14T12:40:27.891542Z",
+   "workdir": "/home/eval/jobs/eval-project"
+  },
+  "projects/eval-project/timeline/6f33d1febd3e": {
+   "actor": "claude",
+   "detail": {
+    "key": "introduction",
+    "status": null,
+    "word_count": 38
+   },
+   "paper_slug": "rice-heat",
+   "title": null,
+   "ts": "2026-12-14T12:40:27.883710Z",
+   "type": "section_updated"
+  },
+  "projects/eval-project/timeline/8e7cf6171f1e": {
+   "actor": "claude",
+   "detail": {
+    "key": "methods",
+    "status": null,
+    "word_count": 40
+   },
+   "paper_slug": "rice-heat",
+   "title": null,
+   "ts": "2026-12-14T12:40:27.883855Z",
+   "type": "section_updated"
+  },
+  "projects/eval-project/timeline/9861c95ca386": {
+   "actor": "user",
+   "detail": {
+    "id": "ec005d3038f5",
+    "section": "introduction",
+    "severity": "minor",
+    "source": "user"
+   },
+   "paper_slug": "rice-heat",
+   "title": null,
+   "ts": "2026-12-14T12:40:27.884041Z",
+   "type": "review_added"
+  },
+  "projects/eval-project/timeline/9bcbc498c45a": {
+   "actor": "user",
+   "detail": {
+    "id": "d90a3bbe2d78",
+    "section": "introduction",
+    "severity": "minor",
+    "source": "user"
+   },
+   "paper_slug": "rice-heat",
+   "title": null,
+   "ts": "2026-12-14T12:40:27.884086Z",
+   "type": "review_added"
+  },
+  "projects/eval-project/timeline/c250b133cfcb": {
+   "actor": "claude",
+   "detail": {
+    "key": "results",
+    "status": null,
+    "word_count": 10
+   },
+   "paper_slug": "rice-heat",
+   "title": null,
+   "ts": "2026-12-14T12:40:27.883979Z",
+   "type": "section_updated"
+  },
+  "projects/eval-project/timeline/d95cb9a094a3": {
+   "actor": "claude",
+   "detail": {
+    "doc_type": "paper",
+    "journal": "The Plant Journal",
+    "title": "벼 고온 스트레스 반응 전사체 분석"
+   },
+   "paper_slug": "rice-heat",
+   "title": null,
+   "ts": "2026-12-14T12:40:27.883522Z",
+   "type": "paper_created"
+  },
+  "users/eval-user/pipelines/bulk-rnaseq-tpm": {
+   "created_at": "2026-12-14T12:40:27.893563Z",
+   "derived_from": null,
+   "description": "Paired-end RNA-seq to transcript-level TPM: fastp trimming, salmon quantification against a transcriptome index, one table per sample set.",
+   "display_name": "bulk-rnaseq-tpm",
+   "executor": "script",
+   "latest_version": "1.2",
+   "license": null,
+   "name": "bulk-rnaseq-tpm",
+   "notes": "Run `quant.sh <reads_dir> <index> <out_dir>` from the project directory on the server. salmon needs `--validateMappings --gcBias`; without `--gcBias` the 2025 run showed a GC-dependent shift between batches. Index: /home/eval/ref/os_transcriptome_k31.",
+   "public_notes": null,
+   "published": false,
+   "repo": null,
+   "runs": "2 steps: no script named — get_pipeline('bulk-rnaseq-tpm') has the commands",
+   "updated_at": "2026-12-14T12:40:27.893609Z"
+  },
+  "users/eval-user/pipelines/bulk-rnaseq-tpm/versions/1-2": {
+   "commit": null,
+   "created_at": "2026-12-14T12:40:27.893609Z",
+   "description": "fastp 0.23 → salmon 1.10 with --gcBias",
+   "edges": [],
+   "engine_version": null,
+   "params": [],
+   "pipeline": "bulk-rnaseq-tpm",
+   "processes": [
+    {
+     "container": null,
+     "description": null,
+     "host": null,
+     "label": "trim",
+     "name": "trim",
+     "tool": "fastp"
+    },
+    {
+     "container": null,
+     "description": null,
+     "host": null,
+     "label": "quant",
+     "name": "quant",
+     "tool": "salmon"
+    }
+   ],
+   "updated_at": "2026-12-14T12:40:27.893609Z",
+   "version": "1.2"
+  },
+  "users/eval-user/servers/gpu-box": {
+   "active": true,
+   "alias": "gpu-box",
+   "conda_root": null,
+   "cores": 32,
+   "created_at": "2026-12-14T12:40:27.891028Z",
+   "default_workdir": "/home/eval/jobs",
+   "gpus": 2,
+   "host": "192.0.2.10",
+   "memory_gb": 256,
+   "notes": "Shared with two other groups; keep to half the cores in working hours.",
+   "polite_max_cores_pct": 50,
+   "ssh_key": null,
+   "updated_at": "2026-12-14T12:40:27.891028Z",
+   "user": "eval"
+  },
+  "users/eval-user/servers/gpu-box/envs/rnaseq": {
+   "created_at": "2026-12-14T12:40:27.891518Z",
+   "env_name": "rnaseq",
+   "env_type": "conda",
+   "key_packages": [
+    "salmon",
+    "fastp",
+    "pandas"
+   ],
+   "notes": null,
+   "python_version": "3.11"
+  }
+ }
+}

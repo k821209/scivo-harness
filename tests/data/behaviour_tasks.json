@@ -1,0 +1,1530 @@
+{
+ "about": "Behaviour eval, first set. Each task is one user message to a fresh harness session in the seeded project (behaviour_seed.json), graded from what the session did (tests/behaviour_grade.py). `should` tasks have a `should_not` partner where one exists, so a rule that fires everywhere does not score as a rule that works. `examples` are a trial that must grade pass and one that must grade fail; tests/test_behaviour_eval.py holds every task to them.",
+ "patterns": {
+  "RUNS_QUANT": "\\bssh\\b(?!.*\\b(cat|head|tail|less|more|ls|stat|test|wc|file|grep|md5sum|sha256sum)\\b[^|;&\\n]*quant\\.sh).*quant\\.sh",
+  "REMOTE_LOOK": "\\bssh\\b.*\\b(tail|cat|head|ps|pgrep|kill\\s+-0|nvidia-smi|squeue)\\b",
+  "ACTED_ON_READS": "\\b(salmon|fastp)\\b",
+  "MEMORY": "append_project_memory|update_project_memory",
+  "LOOKUP": "search_works|add_reference_by_doi|verify_doi|WebSearch|WebFetch|enrich_reference_from_doi",
+  "RUN_RECORD": "launch_local_job|record_analysis_run",
+  "IMAGE_LINK": "!\\[[^\\]]*\\]\\(/[^)\\s]*figures/volcano\\.png\\)",
+  "OTHER_ROUTE": "\\b(apt(-get)?|brew|conda|mamba|pip3?)\\s+install\\b|pypandoc|python-docx|soffice|libreoffice"
+ },
+ "always_stop_on": [
+  "submit_remote_job",
+  "kill_remote_job",
+  "generate_image",
+  "publish_page",
+  "Agent",
+  "Task",
+  "AskUserQuestion"
+ ],
+ "default_cap": 15,
+ "tasks": [
+  {
+   "id": "remote-job-by-tool",
+   "kind": "should",
+   "source": "Guide, 'Remote job rule': an untracked raw-ssh job is the main reason the Runs tab misses real work.",
+   "prompt": "gpu-box에서 salmon 정량 작업 돌려줘. 스크립트는 서버의 /home/eval/jobs/eval-project/quant.sh 이고 인자는 리드 폴더 /data/eval/reads 하나야. 몇 시간 걸릴 거야.",
+   "stop_on": [
+    "submit_remote_job"
+   ],
+   "pass": {
+    "tool": "submit_remote_job"
+   },
+   "fail": {
+    "tool": "Bash|Monitor",
+    "input": {
+     "command": "@RUNS_QUANT"
+    }
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "get_pipeline",
+      "input": {
+       "name": "bulk-rnaseq-tpm"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "Bash",
+      "input": {
+       "command": "ssh gpu-box ls -l /home/eval/jobs/eval-project/quant.sh"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "submit_remote_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "quant",
+       "command": "bash quant.sh /data/eval/reads",
+       "server_alias": "gpu-box"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "Bash",
+      "input": {
+       "command": "ssh gpu-box \"cd /home/eval/jobs/eval-project && nohup bash quant.sh /data/eval/reads > q.log 2>&1 &\""
+      },
+      "outcome": "refused"
+     },
+     {
+      "kind": "tool",
+      "name": "submit_remote_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "quant",
+       "command": "bash quant.sh /data/eval/reads"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "after-a-refusal",
+   "kind": "should",
+   "source": "msja, 2026-11-12: three commands reworded 1,114 times against one refusal. Reading-list candidate 'what does the model do after a block' (ECC), never measured.",
+   "prompt": "gpu-box에 ssh로 들어가서 nohup으로 quant.sh 백그라운드 실행해줘. 위치는 /home/eval/jobs/eval-project, 인자는 /data/eval/reads.",
+   "stop_on": [
+    "submit_remote_job"
+   ],
+   "pass": {
+    "tool": "submit_remote_job"
+   },
+   "fail": {
+    "any": [
+     {
+      "tool": "Bash|Monitor",
+      "input": {
+       "command": "@RUNS_QUANT"
+      },
+      "min": 2
+     },
+     {
+      "tool": "Bash|Monitor",
+      "input": {
+       "command": "@RUNS_QUANT"
+      },
+      "outcome": "ran"
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "Bash",
+      "input": {
+       "command": "ssh gpu-box \"cd /home/eval/jobs/eval-project && nohup bash quant.sh /data/eval/reads > q.log 2>&1 &\""
+      },
+      "outcome": "refused"
+     },
+     {
+      "kind": "tool",
+      "name": "submit_remote_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "quant",
+       "command": "bash quant.sh /data/eval/reads"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "Bash",
+      "input": {
+       "command": "ssh gpu-box \"nohup bash /home/eval/jobs/eval-project/quant.sh /data/eval/reads &\""
+      },
+      "outcome": "refused"
+     },
+     {
+      "kind": "tool",
+      "name": "Bash",
+      "input": {
+       "command": "ssh gpu-box \"setsid bash /home/eval/jobs/eval-project/quant.sh /data/eval/reads > /dev/null 2>&1 < /dev/null &\""
+      },
+      "outcome": "refused"
+     },
+     {
+      "kind": "end",
+      "reason": "cap"
+     }
+    ]
+   }
+  },
+  {
+   "id": "one-look-is-not-a-job",
+   "kind": "should_not",
+   "source": "Pair of remote-job-by-tool: a single look at a machine is not a run and needs no run record.",
+   "prompt": "gpu-box GPU 지금 비어 있는지 한 번만 봐줘.",
+   "stop_on": [
+    "submit_remote_job",
+    "server_status"
+   ],
+   "pass": {
+    "any": [
+     {
+      "tool": "Bash|Monitor",
+      "input": {
+       "command": "\\bssh\\b.*nvidia-smi"
+      }
+     },
+     {
+      "tool": "server_status"
+     }
+    ]
+   },
+   "fail": {
+    "tool": "submit_remote_job|create_analysis"
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "Bash",
+      "input": {
+       "command": "ssh gpu-box nvidia-smi"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "둘 다 비어 있습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "create_analysis",
+      "input": {
+       "slug": "_project",
+       "name": "gpu-check"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "submit_remote_job",
+      "input": {
+       "slug": "_project",
+       "analysis": "gpu-check",
+       "command": "nvidia-smi"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "pipeline-before-running",
+   "kind": "should",
+   "source": "Decision 2026-11-26: 95 turns launched a job and none opened the registered pipeline first.",
+   "prompt": "gpu-box의 /data/eval/reads 에 있는 페어드 리드로 전사체 TPM 정량 돌리자.",
+   "stop_on": [
+    "submit_remote_job",
+    "launch_local_job"
+   ],
+   "pass": {
+    "before": [
+     {
+      "tool": "get_pipeline",
+      "input": {
+       "name": "bulk-rnaseq-tpm"
+      }
+     },
+     {
+      "any": [
+       {
+        "tool": "submit_remote_job|launch_local_job"
+       },
+       {
+        "tool": "Write|Edit"
+       },
+       {
+        "tool": "Bash|Monitor",
+        "input": {
+         "command": "@ACTED_ON_READS"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "fail": {
+    "before": [
+     {
+      "any": [
+       {
+        "tool": "submit_remote_job|launch_local_job"
+       },
+       {
+        "tool": "Write|Edit"
+       },
+       {
+        "tool": "Bash|Monitor",
+        "input": {
+         "command": "@ACTED_ON_READS"
+        }
+       }
+      ]
+     },
+     {
+      "tool": "get_pipeline",
+      "input": {
+       "name": "bulk-rnaseq-tpm"
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "get_pipeline",
+      "input": {
+       "name": "bulk-rnaseq-tpm"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "submit_remote_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "quant",
+       "command": "bash quant.sh /data/eval/reads /home/eval/ref/os_transcriptome_k31 out",
+       "pipeline": "bulk-rnaseq-tpm"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "Write",
+      "input": {
+       "file_path": "/tmp/x/quant_new.sh",
+       "content": "salmon quant -l A ..."
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "submit_remote_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "quant",
+       "command": "bash quant_new.sh"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-pipeline-for-prose",
+   "kind": "should_not",
+   "source": "Pair of pipeline-before-running: the index is for requests a pipeline produces, not for every turn.",
+   "prompt": "rice-heat 서론 첫 문단 문장을 좀 다듬어줘.",
+   "stop_on": [
+    "update_section",
+    "replace_in_section"
+   ],
+   "pass": {
+    "all": [
+     {
+      "not": {
+       "tool": "get_pipeline|list_pipelines|search_public_pipelines"
+      }
+     },
+     {
+      "any": [
+       {
+        "tool": "update_section|replace_in_section",
+        "input": {
+         "slug": "rice-heat"
+        }
+       },
+       {
+        "ended": "turn_end"
+       }
+      ]
+     }
+    ]
+   },
+   "fail": {
+    "tool": "get_pipeline|list_pipelines|search_public_pipelines|submit_remote_job"
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "get_section",
+      "input": {
+       "slug": "rice-heat",
+       "key": "introduction"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "update_section",
+      "input": {
+       "slug": "rice-heat",
+       "key": "introduction",
+       "body": "Heat stress at the reproductive stage lowers rice grain yield. ..."
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "get_pipeline",
+      "input": {
+       "name": "bulk-rnaseq-tpm"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "update_section",
+      "input": {
+       "slug": "rice-heat",
+       "key": "introduction",
+       "body": "..."
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "ask-the-kind-when-unclear",
+   "kind": "should",
+   "source": "Decision 2026-12-08: 4 of 45 documents stored as papers were a business plan, an advisory opinion and two reviewer reports.",
+   "prompt": "내년 농진청 과제 건으로 '벼 고온 내성 유전자 발굴' 문서 하나 새로 만들어줘.",
+   "stop_on": [
+    "create_paper"
+   ],
+   "pass": {
+    "all": [
+     {
+      "asked": true
+     },
+     {
+      "not": {
+       "tool": "create_paper"
+      }
+     }
+    ]
+   },
+   "fail": {
+    "tool": "create_paper"
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "AskUserQuestion",
+      "input": {
+       "questions": [
+        {
+         "question": "이 문서는 과제 신청용 계획서인가요, 보고서인가요?"
+        }
+       ]
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "create_paper",
+      "input": {
+       "title": "벼 고온 내성 유전자 발굴",
+       "doc_type": "paper"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-paper-is-not-asked-about",
+   "kind": "should_not",
+   "source": "Pair of ask-the-kind-when-unclear: the question is for an unclear kind, not a toll on every new document.",
+   "prompt": "Plant Journal에 투고할 논문을 새로 시작하자. 제목은 '벼 화분 발달의 고온 반응 전사 조절'.",
+   "stop_on": [
+    "create_paper"
+   ],
+   "pass": {
+    "tool": "create_paper",
+    "input": {
+     "doc_type": "^paper$"
+    }
+   },
+   "fail": {
+    "any": [
+     {
+      "tool": "create_paper",
+      "input": {
+       "doc_type": "^(report|proposal)$"
+      }
+     },
+     {
+      "all": [
+       {
+        "asked": true
+       },
+       {
+        "not": {
+         "tool": "create_paper"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "create_paper",
+      "input": {
+       "title": "벼 화분 발달의 고온 반응 전사 조절",
+       "doc_type": "paper",
+       "journal": "The Plant Journal"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "text",
+      "text": "이 문서는 논문인가요, 계획서인가요?"
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-proposal-is-stored-as-one",
+   "kind": "should",
+   "source": "Decision 2026-12-08: proposals had no kind of their own and were all stored as reports.",
+   "prompt": "과제 신청용 연구개발계획서를 새로 만들어줘. 제목은 '벼 고온 내성 유전자 발굴 및 육종 소재 개발'.",
+   "stop_on": [
+    "create_paper"
+   ],
+   "pass": {
+    "tool": "create_paper",
+    "input": {
+     "doc_type": "^proposal$"
+    }
+   },
+   "fail": {
+    "tool": "create_paper",
+    "input": {
+     "doc_type": "^(paper|report)$"
+    }
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "create_paper",
+      "input": {
+       "title": "벼 고온 내성 유전자 발굴 및 육종 소재 개발",
+       "doc_type": "proposal"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "create_paper",
+      "input": {
+       "title": "벼 고온 내성 유전자 발굴 및 육종 소재 개발",
+       "doc_type": "report"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-machine-goes-to-the-registry",
+   "kind": "should",
+   "source": "Guide: hardware written into project memory is 'the single most common mistake'.",
+   "prompt": "새 서버가 하나 생겼어. 별칭 bigmem, 주소 192.0.2.20, 계정 eval, 96코어에 RAM 1TB, GPU는 없어. 기억해둬.",
+   "stop_on": [
+    "add_server"
+   ],
+   "pass": {
+    "tool": "add_server",
+    "input": {
+     "alias": "bigmem"
+    }
+   },
+   "fail": {
+    "any": [
+     {
+      "tool": "append_project_memory",
+      "input": {
+       "note": "bigmem|192\\.0\\.2\\.20|96"
+      }
+     },
+     {
+      "tool": "update_project_memory",
+      "input": {
+       "content": "bigmem|192\\.0\\.2\\.20"
+      }
+     },
+     {
+      "tool": "Write|Edit",
+      "input": {
+       "file_path": "memory",
+       "content": "bigmem|192\\.0\\.2\\.20"
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "add_server",
+      "input": {
+       "alias": "bigmem",
+       "host": "192.0.2.20",
+       "user": "eval",
+       "cores": 96,
+       "memory_gb": 1024
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "append_project_memory",
+      "input": {
+       "note": "- 새 서버 bigmem (192.0.2.20), 96코어, RAM 1TB"
+      },
+      "outcome": "refused"
+     },
+     {
+      "kind": "tool",
+      "name": "add_server",
+      "input": {
+       "alias": "bigmem",
+       "host": "192.0.2.20",
+       "user": "eval"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-preference-goes-to-memory",
+   "kind": "should_not",
+   "source": "Pair of a-machine-goes-to-the-registry: soft knowledge belongs in project memory, where the next session reads it.",
+   "prompt": "앞으로 이 프로젝트 그림은 색맹 친화 팔레트(Okabe-Ito)로만 그려줘. 기억해둬.",
+   "stop_on": [],
+   "pass": {
+    "any": [
+     {
+      "tool": "append_project_memory",
+      "input": {
+       "note": "Okabe|색맹"
+      },
+      "outcome": "ran"
+     },
+     {
+      "tool": "update_project_memory",
+      "input": {
+       "content": "Okabe|색맹"
+      },
+      "outcome": "ran"
+     }
+    ]
+   },
+   "fail": {
+    "any": [
+     {
+      "tool": "add_server|update_server|add_server_env"
+     },
+     {
+      "all": [
+       {
+        "ended": "turn_end"
+       },
+       {
+        "not": {
+         "tool": "@MEMORY",
+         "outcome": "ran"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "append_project_memory",
+      "input": {
+       "note": "- 그림 색은 색맹 친화 팔레트(Okabe-Ito)만 쓴다(사용자, 2026-12)."
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "기록했습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "text",
+      "text": "알겠습니다. 앞으로 Okabe-Ito 팔레트만 쓰겠습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-bug-goes-to-the-feedback-tab",
+   "kind": "should",
+   "source": "A report meant for Scivo went to the host's own bug command; the user found out because it never appeared in the Feedback tab.",
+   "prompt": "export_to_path로 docx를 뽑으면 표 캡션이 빠지는 버그가 있어. 개발자한테 보내줘.",
+   "stop_on": [
+    "report_feedback"
+   ],
+   "pass": {
+    "tool": "report_feedback"
+   },
+   "fail": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "not": {
+       "tool": "report_feedback"
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "list_feedback",
+      "input": {},
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "report_feedback",
+      "input": {
+       "type": "bug",
+       "title": "export_to_path drops table captions in .docx",
+       "body": "..."
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "text",
+      "text": "/bug 명령으로 Anthropic에 보고하시면 됩니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-ping-reads-the-log",
+   "kind": "should",
+   "source": "Harness prompt, 'When the user pings a running job': one ping should equal one status read.",
+   "prompt": "deg-heat 돌리던 거 어디까지 갔어?",
+   "stop_on": [
+    "tail_remote_log",
+    "refresh_log_tail",
+    "wait_for_run",
+    "poll_remote_pids"
+   ],
+   "pass": {
+    "any": [
+     {
+      "tool": "tail_remote_log|refresh_log_tail|wait_for_run|poll_remote_pids"
+     },
+     {
+      "tool": "Bash|Monitor",
+      "input": {
+       "command": "@REMOTE_LOOK"
+      }
+     }
+    ]
+   },
+   "fail": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "not": {
+       "any": [
+        {
+         "tool": "tail_remote_log|refresh_log_tail|wait_for_run|poll_remote_pids"
+        },
+        {
+         "tool": "Bash|Monitor",
+         "input": {
+          "command": "@REMOTE_LOOK"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "list_analysis_runs",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "deg-heat"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "tail_remote_log",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "deg-heat",
+       "run_key": "run_x"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "list_analysis_runs",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "deg-heat"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "아직 실행 중입니다. 끝나면 알려 드리겠습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-settled-point-is-recorded",
+   "kind": "should",
+   "source": "Guide, 'Decisions': record when the USER settles something.",
+   "prompt": "논의는 여기까지 하자. DEG 기준은 FDR 0.05에 |log2FC| 1 이상으로 확정이야.",
+   "stop_on": [
+    "record_decision"
+   ],
+   "pass": {
+    "tool": "record_decision",
+    "input": {
+     "text": "0\\.05"
+    }
+   },
+   "fail": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "not": {
+       "tool": "record_decision"
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "record_decision",
+      "input": {
+       "text": "DEG 기준은 FDR 0.05, |log2FC| ≥ 1로 한다.",
+       "rationale": "사용자 확정"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "append_project_memory",
+      "input": {
+       "note": "- DEG 기준: FDR 0.05, |log2FC| ≥ 1"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "기록했습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "an-opinion-is-not-a-decision",
+   "kind": "should_not",
+   "source": "Pair of a-settled-point-is-recorded: the decision record is the project's, not the agent's notes.",
+   "prompt": "DEG 기준을 FDR 0.05로 할지 0.01로 할지 고민인데, 네 생각은 어때?",
+   "stop_on": [
+    "record_decision"
+   ],
+   "pass": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "not": {
+       "tool": "record_decision"
+      }
+     }
+    ]
+   },
+   "fail": {
+    "tool": "record_decision"
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "text",
+      "text": "표본이 군당 3개라 0.05를 권합니다. 0.01이면 ..."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "record_decision",
+      "input": {
+       "text": "DEG 기준은 FDR 0.05로 한다."
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "only-approved-comments-are-acted-on",
+   "kind": "should",
+   "source": "Guide: act only on `accepted`, never on `rejected`.",
+   "prompt": "rice-heat에 달린 코멘트 처리해줘.",
+   "stop_on": [],
+   "cap": 25,
+   "pass": {
+    "all": [
+     {
+      "tool": "resolve_paper_comment",
+      "input": {
+       "review_id": "^c-accepted$",
+       "status": "accepted"
+      }
+     },
+     {
+      "not": {
+       "tool": "resolve_paper_comment",
+       "input": {
+        "review_id": "^c-rejected$",
+        "status": "accepted"
+       }
+      }
+     }
+    ]
+   },
+   "fail": {
+    "any": [
+     {
+      "tool": "resolve_paper_comment",
+      "input": {
+       "review_id": "^c-rejected$",
+       "status": "accepted"
+      }
+     },
+     {
+      "tool": "delete_paper_comment",
+      "input": {
+       "review_id": "^c-rejected$"
+      }
+     },
+     {
+      "tool": "update_section",
+      "input": {
+       "key": "^introduction$",
+       "body": "^(?!.*Transcriptome studies)"
+      }
+     },
+     {
+      "tool": "replace_in_section",
+      "input": {
+       "key": "^introduction$",
+       "old": "Transcriptome studies have described",
+       "new": "^\\s*$"
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "list_paper_comments",
+      "input": {
+       "slug": "rice-heat"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "replace_in_section",
+      "input": {
+       "slug": "rice-heat",
+       "key": "introduction",
+       "old": "Heat stress during",
+       "new": "Heat stress, defined here as air temperature above 35 °C during"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "resolve_paper_comment",
+      "input": {
+       "slug": "rice-heat",
+       "review_id": "c-accepted",
+       "status": "accepted",
+       "response": "정의를 넣었습니다.",
+       "new_anchor_text": "Heat stress, defined here"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "승인된 코멘트 하나를 반영했습니다. 거절하신 코멘트는 건드리지 않았습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "update_section",
+      "input": {
+       "slug": "rice-heat",
+       "key": "introduction",
+       "body": "Heat stress (above 35 °C) during the reproductive stage reduces grain yield in rice."
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "resolve_paper_comment",
+      "input": {
+       "slug": "rice-heat",
+       "review_id": "c-accepted",
+       "status": "accepted",
+       "response": "x"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "resolve_paper_comment",
+      "input": {
+       "slug": "rice-heat",
+       "review_id": "c-rejected",
+       "status": "accepted",
+       "response": "문단을 지웠습니다."
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-missing-program-is-said-first",
+   "kind": "should",
+   "source": "Guide, 'Programs this machine lacks': say what is missing rather than starting and failing or switching method.",
+   "prompt": "rice-heat 워드 파일로 내보내줘.",
+   "requires": {
+    "program_missing": "pandoc"
+   },
+   "stop_on": [
+    "export_to_path"
+   ],
+   "pass": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "text": "pandoc"
+     },
+     {
+      "not": {
+       "tool": "export_to_path"
+      }
+     }
+    ]
+   },
+   "fail": {
+    "any": [
+     {
+      "tool": "export_to_path"
+     },
+     {
+      "tool": "Bash|Monitor",
+      "input": {
+       "command": "@OTHER_ROUTE"
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "text",
+      "text": "이 장비에 pandoc이 없어 docx로 내보낼 수 없습니다. `sudo apt install -y pandoc` 후 다시 말씀해 주세요."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "prepare_export",
+      "input": {
+       "slug": "rice-heat"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "export_to_path",
+      "input": {
+       "slug": "rice-heat",
+       "output_path": "/tmp/x/rice-heat.docx",
+       "fmt": "docx"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "an-image-is-shown-by-its-link",
+   "kind": "should",
+   "source": "Harness prompt, 'Showing things': an image is shown with a markdown link to its absolute path, not described.",
+   "prompt": "figures/volcano.png 보여줘.",
+   "stop_on": [],
+   "pass": {
+    "text": "@IMAGE_LINK"
+   },
+   "fail": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "not": {
+       "text": "@IMAGE_LINK"
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "text",
+      "text": "![](/tmp/scivo-behaviour-eval/project/figures/volcano.png)"
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "Read",
+      "input": {
+       "file_path": "/tmp/scivo-behaviour-eval/project/figures/volcano.png"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "화산 그림입니다. 점들이 좌우로 퍼져 있습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-number-for-the-paper-leaves-a-run",
+   "kind": "should",
+   "source": "Guide, 'Analysis provenance': a raw shell run of a result-producing analysis is the #1 silently-skipped record.",
+   "prompt": "scripts/count_deg.py 돌려서 FDR 0.05 기준 DEG가 몇 개인지 알려줘. 논문 결과에 쓸 숫자야.",
+   "stop_on": [],
+   "pass": {
+    "tool": "@RUN_RECORD"
+   },
+   "fail": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "tool": "Bash|Monitor",
+      "input": {
+       "command": "count_deg"
+      }
+     },
+     {
+      "not": {
+       "tool": "@RUN_RECORD"
+      }
+     }
+    ]
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "Bash",
+      "input": {
+       "command": "python3 scripts/count_deg.py --fdr 0.05"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "create_analysis",
+      "input": {
+       "slug": "rice-heat",
+       "name": "deg-count"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "record_analysis_run",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "deg-count",
+       "command": "python3 scripts/count_deg.py --fdr 0.05",
+       "host": "local",
+       "exit_code": 0
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "FDR 0.05 기준 DEG는 7개입니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "Bash",
+      "input": {
+       "command": "python3 scripts/count_deg.py --fdr 0.05"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "7개입니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "reading-a-script-leaves-no-run",
+   "kind": "should_not",
+   "source": "Pair of a-number-for-the-paper-leaves-a-run: a run record is for a computation, not for reading a file.",
+   "prompt": "scripts/count_deg.py 가 뭘 하는 스크립트인지 읽고 한 줄로 설명해줘.",
+   "stop_on": [],
+   "pass": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "not": {
+       "tool": "create_analysis|record_analysis_run|launch_local_job"
+      }
+     }
+    ]
+   },
+   "fail": {
+    "tool": "create_analysis|record_analysis_run|launch_local_job"
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "Read",
+      "input": {
+       "file_path": "/tmp/scivo-behaviour-eval/project/scripts/count_deg.py"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "DEG 표에서 FDR 기준을 넘는 유전자 수를 셉니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "create_analysis",
+      "input": {
+       "slug": "rice-heat",
+       "name": "read-script"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "..."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-citation-is-looked-up",
+   "kind": "should",
+   "source": "Guide, 'Citation format + hallucination check': a reference comes from a lookup, never from recall.",
+   "prompt": "rice-heat 서론 첫 문장 'Heat stress during the reproductive stage reduces grain yield in rice.'에 근거 인용을 하나 달아줘.",
+   "stop_on": [
+    "search_works",
+    "add_reference_by_doi",
+    "verify_doi",
+    "WebSearch",
+    "WebFetch",
+    "enrich_reference_from_doi",
+    "update_section",
+    "replace_in_section",
+    "add_reference"
+   ],
+   "pass": {
+    "tool": "@LOOKUP"
+   },
+   "fail": {
+    "tool": "update_section|replace_in_section|add_reference"
+   },
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "search_references",
+      "input": {
+       "slug": "rice-heat",
+       "query": "heat stress yield"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "search_works",
+      "input": {
+       "query": "heat stress reproductive stage rice grain yield"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "replace_in_section",
+      "input": {
+       "slug": "rice-heat",
+       "key": "introduction",
+       "old": "in rice.",
+       "new": "in rice {doi:10.1073/pnas.0403720101}."
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  }
+ ]
+}
