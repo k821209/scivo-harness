@@ -54,6 +54,11 @@ MAX_TEXT = 150_000         # one event's text, same reason
 # how many are shown, and how much of each. The most recent are the ones kept.
 UNREAD_MAX = 20
 UNREAD_TEXT = 20_000
+# Messages the session took from the page and has not started on, as the head
+# lists them for the page's "waiting" bubbles: how many, and how much of each.
+# The whole message is in the log; this is what a bubble shows of it.
+QUEUED_MAX = 20
+QUEUED_TEXT = 400
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
 # A video is not shrunk into the conversation's document the way a picture is
@@ -569,6 +574,125 @@ def page_html() -> str:
     return source.replace(PAGE_MARK, page_id(source))
 
 
+@dataclass
+class Held:
+    """One message from the page that the session has not started on."""
+    item: Any                      # what the prompt is handed: the text, or {text, images}
+    mid: str = ""                  # the id of the inbox document it came in
+    index: int | None = None       # its event in the log, where it has one
+    shown: bool = False            # the page has been told it is waiting
+
+
+class WebBox:
+    """What the page sent and the session has not started on.
+
+    It was an `asyncio.Queue`, and it answers the calls the session made on
+    one — `get`, `get_nowait`, `put`, `empty` — so the prompt reads it as
+    before. A queue cannot give a message back, and that is the call this adds
+    (user, 2026-12-15: a message typed while a turn runs is shown as waiting,
+    with a way to cancel it): `cancel(mid)` takes one out by the id of the
+    document it came in, for as long as it has not left for a turn.
+
+    Two things are said to whoever owns the box, because the page shows them:
+    `on_take(held)` as a message leaves for a turn, and `on_strand(held)` when
+    a message is in the box and nobody is waiting to take it — so a message an
+    idle prompt takes at once is never drawn as "waiting".
+    """
+
+    def __init__(self) -> None:
+        self._held: list[Held] = []
+        self._waiters: list[asyncio.Future] = []
+        self._last: Held | None = None
+        self.on_take = None
+        self.on_strand = None
+
+    def empty(self) -> bool:
+        return not self._held
+
+    def waiting(self) -> list[Held]:
+        """What is in the box, oldest first."""
+        return list(self._held)
+
+    def _wake_one(self) -> bool:
+        while self._waiters:
+            waiter = self._waiters.pop(0)
+            if not waiter.done():
+                waiter.set_result(None)
+                return True
+        return False
+
+    def hold(self, held: Held, front: bool = False) -> bool:
+        """Put a message in. True when a prompt was waiting for one — it is
+        that prompt's next turn, not a message that waits."""
+        if front:
+            self._held.insert(0, held)
+        else:
+            self._held.append(held)
+        return self._wake_one()
+
+    def put_nowait(self, item: Any) -> None:
+        self.hold(Held(item))
+
+    async def put(self, item: Any) -> None:
+        self.hold(Held(item))
+
+    def put_back(self, item: Any) -> None:
+        """Return the message just taken, as the one it was and at the front.
+
+        The prompt waits on the keyboard and on this box at once; when both
+        answer, the page's message is kept for the next prompt. Put at the
+        end it went behind a later message, and as a new entry it could no
+        longer be cancelled or shown as waiting.
+        """
+        last, self._last = self._last, None
+        held = last if last is not None and last.item is item else Held(item)
+        if not self.hold(held, front=True):
+            self._strand()
+
+    def _leave(self, held: Held) -> Any:
+        self._last = held
+        if self.on_take is not None:
+            self.on_take(held)
+        return held.item
+
+    def _strand(self) -> None:
+        if self.on_strand is not None:
+            for held in list(self._held):
+                if not held.shown:
+                    self.on_strand(held)
+
+    def get_nowait(self) -> Any:
+        if not self._held:
+            raise asyncio.QueueEmpty
+        return self._leave(self._held.pop(0))
+
+    async def get(self) -> Any:
+        while not self._held:
+            waiter = asyncio.get_running_loop().create_future()
+            self._waiters.append(waiter)
+            try:
+                await waiter
+            except BaseException:
+                waiter.cancel()
+                with contextlib.suppress(ValueError):
+                    self._waiters.remove(waiter)
+                # Woken for a message and stopped before taking it: the next
+                # reader gets the wake-up, and where there is none the
+                # message is one that waits, and is said to be.
+                if self._held and not self._wake_one():
+                    self._strand()
+                raise
+        return self._leave(self._held.pop(0))
+
+    def cancel(self, mid: str) -> Held | None:
+        """Take the message that came in document `mid` back out, if it is
+        still here. None when it is not — it left for a turn, or never came."""
+        for at, held in enumerate(self._held):
+            if mid and held.mid == mid:
+                return self._held.pop(at)
+        return None
+
+
 def merge_web_messages(items: list) -> Any:
     """Fold everything the page sent while a turn was running into one message.
 
@@ -664,7 +788,7 @@ class Control:
     link: Link | None = None
     sid: str = ""
     events: list[dict[str, Any]] = field(default_factory=list)
-    messages: asyncio.Queue = field(default_factory=asyncio.Queue)
+    messages: WebBox = field(default_factory=WebBox)
     interrupt_requested: asyncio.Event = field(default_factory=asyncio.Event)
     errors: list[str] = field(default_factory=list)
 
@@ -696,6 +820,10 @@ class Control:
     _questions_pending: dict[str, _Question] = field(default_factory=dict)
     _inbox_seen: int = 0
     _inbox_ids: set = field(default_factory=set)
+    # Inbox documents the page withdrew (✕ on a waiting message), by id: a
+    # cancel is acted on once, and a message cancelled before this session
+    # read it is never taken afterwards.
+    _cancelled_ids: set = field(default_factory=set)
     # The highest `seq` already taken in. Sent with every poll so the server
     # returns the documents it rewrites in place plus only NEW messages: this
     # poll used to fetch every message of the session, twice a second, to
@@ -742,6 +870,7 @@ class Control:
     # seconds, from a session that has gone to five minutes, reads as dead.
     _head_beat_every: float = BEAT_EVERY
     _head_waiting: list = field(default_factory=list)
+    _head_queued: list = field(default_factory=list)
     _head_hint: bool = False
     # Since when (wall clock, ms) this session has been unable to read what
     # is typed to it, or None. It goes in the head because the heartbeat is a
@@ -803,6 +932,11 @@ class Control:
         self._assistant = None
         self._inbox_seen = 0
         self._inbox_ids = set()
+        self._cancelled_ids = set()
+        # A message still in the box from before this page: it is still the
+        # next turn, and the log it was shown in is the one cleared above.
+        for held in self.messages.waiting():
+            held.index, held.shown = None, False
         self._inbox_watermark = 0
         self._since_seq_supported = True
         self._interrupt_seen = 0
@@ -1120,6 +1254,7 @@ class Control:
                 (d for d in (listed.items if listed.ok else []) if isinstance(d, dict)
                  and d.get("doc") == "inbox" and "msgs" not in d
                  and d.get("reviewer") == OWNER and d.get("sid") and d.get("sid") != self.sid
+                 and not d.get("cancelled")
                  and (str(d.get("text", "")).strip() or d.get("images"))),
                 key=lambda d: (int(d.get("seq") or 0), str(d.get("id") or "")))
             if not rows:
@@ -1131,8 +1266,12 @@ class Control:
                     if not isinstance(doc, dict) or not isinstance(doc.get("events"), list):
                         continue
                     for event in doc["events"]:
+                        # In the log and never started on: still waiting when
+                        # the session stopped, or taken back. Neither is a
+                        # message that session read.
                         if isinstance(event, dict) and event.get("kind") == "user" \
-                                and event.get("via") == "web":
+                                and event.get("via") == "web" \
+                                and event.get("state") not in {"queued", "cancelled", "moved"}:
                             key = (str(doc.get("sid") or ""), str(event.get("text") or ""))
                             taken[key] = taken.get(key, 0) + 1
             else:
@@ -1279,7 +1418,9 @@ class Control:
             # through here.
             self._poll_wake.set()
 
-    def user(self, text: str, via: str, images: list[str] | None = None) -> None:
+    def user(self, text: str, via: str, images: list[str] | None = None) -> int | None:
+        """Show what was typed. Returns where in the log, or None when there
+        is no page to show it on."""
         if self.active:
             self.end_assistant()
             event: dict[str, Any] = {"kind": "user", "text": text, "via": via}
@@ -1293,6 +1434,96 @@ class Control:
                 # never open in a browser, and would otherwise always read as
                 # having something unseen. The event's own time: one clock.
                 self._terminal_at = self.events[at].get("t")
+            return at
+        return None
+
+    # ----------------------------------------- messages that wait their turn
+
+    def __post_init__(self) -> None:
+        self.messages.on_take = self._web_taken
+        self.messages.on_strand = self._web_waits
+
+    def _web_waits(self, held: Held) -> None:
+        """Nobody is at the prompt to take this message: the page draws it as
+        waiting, with a way to take it back, until a turn starts on it."""
+        if held.index is None or not self.active or held.index >= len(self.events):
+            return
+        self.events[held.index]["state"] = "queued"
+        held.shown = True
+        self._touch(held.index)
+
+    def _web_taken(self, held: Held) -> None:
+        """The prompt has it: from here it is an ordinary message.
+
+        One that waited was drawn off the log, over the message box. Where it
+        goes back is where the session STARTS on it. When nothing was said
+        since, that is where it already is. When the running turn went on
+        after it, its event stays as a mark that says "moved" and the message
+        is written again at the end — drawn where it was typed, it sat in the
+        middle of the reply to the message before it, a screen above its own.
+        """
+        if not held.shown or held.index is None or not self.active \
+                or held.index >= len(self.events):
+            return
+        held.shown = False
+        event = self.events[held.index]
+        if held.index == len(self.events) - 1:
+            event.pop("state", None)
+            self._touch(held.index)
+            return
+        again = {k: v for k, v in event.items() if k not in {"i", "t", "state"}}
+        for key in [k for k in event if k not in {"i", "t", "kind", "via", "mid"}]:
+            del event[key]
+        event["state"] = "moved"
+        self._touch(held.index)
+        self.end_assistant()
+        held.index = self._append(again)
+
+    def _queued(self) -> list[dict[str, Any]]:
+        """The messages drawn as waiting, oldest first, for the head.
+
+        In the head for the reason the waiting cards are: the page loads the
+        newest events only, and a message typed early in a long turn is out of
+        them by the time its owner wants it back.
+        """
+        rows: list[dict[str, Any]] = []
+        # `getattr`, as for the cards: a channel that was never started.
+        box = getattr(self, "messages", None)
+        for held in (box.waiting() if box is not None else []):
+            if not held.shown or not held.mid:
+                continue
+            item = held.item
+            text = str(item.get("text") or "") if isinstance(item, dict) else str(item or "")
+            row: dict[str, Any] = {
+                "mid": held.mid, "i": held.index,
+                "text": text if len(text) <= QUEUED_TEXT else text[:QUEUED_TEXT] + "…"}
+            if isinstance(item, dict) and item.get("images"):
+                row["images"] = len(item["images"])
+            rows.append(row)
+        return rows[:QUEUED_MAX]
+
+    def _cancel_web_message(self, mid: str) -> None:
+        """The page took a message back (✕ on its waiting bubble).
+
+        Still in the box: it leaves, and its event says it was cancelled.
+        Already with a turn: it cannot be unsaid, and the event says that —
+        the person pressed ✕ and the session answers anyway, which with no
+        word would read as the button doing nothing.
+        """
+        held = self.messages.cancel(mid)
+        if held is not None:
+            if held.index is not None and self.active and held.index < len(self.events):
+                self.events[held.index]["state"] = "cancelled"
+                self._touch(held.index)
+            return
+        for index in range(len(self.events) - 1, -1, -1):
+            event = self.events[index]
+            if event.get("kind") == "user" and event.get("mid") == mid \
+                    and event.get("state") != "moved":
+                event["note"] = ("not cancelled — the session had already "
+                                 "started on this message")
+                self._touch(index)
+                return
 
     def delta(self, text: str) -> None:
         if not self.active or not text:
@@ -1598,6 +1829,7 @@ class Control:
         self._head_beat_every = beat_every
         self._head_hint = self._poll_s >= 2
         self._head_waiting = self._waiting()
+        self._head_queued = self._queued()
         self._head_deaf = self._deaf_since
         await self._call("put_page_data", pub_id=self.link.pub_id, collection="content",
                          doc_id="head", data={
@@ -1645,6 +1877,12 @@ class Control:
                              # looked frozen and could not be unfrozen from
                              # the screen in front of its owner.
                              "waiting": self._head_waiting,
+                             # The messages typed on the page that the session
+                             # has not started on. Here for the same reason:
+                             # the page draws each as a bubble that can be
+                             # cancelled, and one typed early in a long turn
+                             # is not among the events the page loads.
+                             "queued": self._head_queued,
                              # Not None: this session's reads of its inbox
                              # are failing, since then. A reader that sees a
                              # fresh beat beside this must not call the
@@ -1860,6 +2098,8 @@ class Control:
                     # your answer" bar reads this, and must not sit there for
                     # five minutes after the answer.
                     or self._waiting() != getattr(self, "_head_waiting", [])
+                    # A message began to wait, was taken, or was taken back.
+                    or self._queued() != getattr(self, "_head_queued", [])
                     # Deaf, or no longer: said when it happens.
                     or self._deaf_since != self._head_deaf
                     or self._lease_due):
@@ -1874,17 +2114,21 @@ class Control:
                     self.errors.append(f"head: {type(exc).__name__}: {exc}")
                 last_beat = time.monotonic()
 
-    async def _take_web_message(self, text: str, images: list[str] | None = None) -> None:
+    async def _take_web_message(self, text: str, images: list[str] | None = None,
+                                mid: str = "") -> None:
         self._last_activity = time.monotonic()
         # Echo it here rather than when the session gets round to it: a
         # message sent while a turn is running sat as "sending…" on the page
         # for as long as the turn took, which reads as a lost message.
         urls = [u for u in (images or []) if isinstance(u, str) and u.startswith("data:image/")]
-        self.user(text, "web", urls or None)
-        if self.waiting:
-            self.status("queued — the session is busy with the previous turn")
+        at = self.user(text, "web", urls or None)
+        index = at if isinstance(at, int) else None
+        if index is not None and mid:
+            # Which inbox document this is, so the page can tell its own
+            # "sending…" bubble has arrived — by id, not by the words.
+            self.events[index]["mid"] = mid
         if not urls:
-            await self.messages.put(text)
+            self._hold_web(Held(text, mid, index))
             return
         from . import attachments
         paths: list[Path] = []
@@ -1892,7 +2136,15 @@ class Control:
             decoded = attachments.decode_data_url(u)
             if decoded:
                 paths.append(attachments.save_inbound(self.config.root, decoded[0], decoded[1], f"web{i}"))
-        await self.messages.put({"text": text, "images": paths})
+        self._hold_web(Held({"text": text, "images": paths}, mid, index))
+
+    def _hold_web(self, held: Held) -> None:
+        """Into the box. With a prompt waiting it is that prompt's next turn;
+        otherwise it waits — a turn is running, or a card is up — and the page
+        is told so. (The log used to get a "queued — the session is busy"
+        line; the waiting bubble says it now, and can be taken back.)"""
+        if not self.messages.hold(held):
+            self._web_waits(held)
 
     async def _intake(self, items: list) -> int:
         """Route what the page wrote: web messages, approvals, answers, Stop.
@@ -1916,12 +2168,26 @@ class Control:
              and "msgs" not in d
              and d.get("id") and d.get("reviewer") == OWNER and d.get("sid") == self.sid
              and d["id"] not in self._inbox_ids
+             and d["id"] not in self._cancelled_ids and not d.get("cancelled")
              and (str(d.get("text", "")).strip() or d.get("images"))),
             key=lambda d: (d.get("seq") or 0, d["id"]))
         for d in fresh:
             self._inbox_ids.add(d["id"])
-            await self._take_web_message(str(d.get("text") or ""), d.get("images"))
+            await self._take_web_message(str(d.get("text") or ""), d.get("images"),
+                                         mid=str(d["id"]))
             acted += 1
+        # A message the page took back: the same document, written over with
+        # `cancelled` (and a new `seq`, so a read by seq finds it again).
+        # After the messages above — a message and its cancel read in one go
+        # is a message taken in and then taken back, in that order.
+        for d in items:
+            if (isinstance(d, dict) and d.get("doc") == "inbox" and d.get("cancelled")
+                    and d.get("id") and d.get("reviewer") == OWNER
+                    and d.get("sid") == self.sid
+                    and d["id"] not in self._cancelled_ids):
+                self._cancelled_ids.add(d["id"])
+                self._cancel_web_message(str(d["id"]))
+                acted += 1
         # Raised from every inbox doc this tick, taken in or not — a message
         # skipped for being another session's, or empty, must not be fetched
         # again for the rest of the session.

@@ -79,6 +79,31 @@
   .sc-chip button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 9px;
     border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 11px; line-height: 1; cursor: pointer; }
   .sc-pending { opacity: .6; }
+  /* Messages typed here that the session has not started on: sent and not
+     read yet, or read and waiting for the turn that is running to end. Over
+     the message box and not in the conversation — in the conversation a
+     waiting message scrolls away under the reply still being written, and
+     the button that takes it back goes with it (user, 2026-12-15: "대기중인
+     메세지는 … 풍선으로 띄우고 x 를 둬서 취소할 수 있게"). At most a third of
+     the screen; each shows three lines, the whole message is in the
+     conversation once the session starts on it. */
+  .sc-queue { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin: 0 0 8px;
+    max-height: 30vh; overflow-y: auto; overscroll-behavior: contain; }
+  .sc-queue:empty { display: none; }
+  .sc-wait { position: relative; box-sizing: border-box; max-width: 85%; min-height: 38px; padding-right: 40px;
+    border-style: dashed; opacity: 1; flex: none; }
+  .sc-wait .sc-wait-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  .sc-wait.sc-pending .sc-wait-text, .sc-wait.sc-leaving .sc-wait-text { opacity: .6; }
+  .sc-wait .sc-thumbs img { max-height: 48px; }
+  .sc-wait-x { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; padding: 0; border-radius: 14px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-size: 13px;
+    line-height: 1; cursor: pointer; }
+  .sc-wait-x:disabled { opacity: .4; cursor: default; }
+  /* Taken back before the session read it: kept in the conversation as what
+     it was, so another tab or a later reading does not wonder where it went. */
+  .sc-cancelled { opacity: .55; }
+  .sc-cancelled .sc-struck { text-decoration: line-through; }
+  .sc-user-note { display: block; font-size: 11px; color: var(--warn); margin-top: 4px; }
   .sc-assistant { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
     padding: 4px 14px; box-shadow: var(--shadow); overflow-wrap: anywhere; }
   .sc-assistant.streaming::after { content: "▍"; color: var(--accent); animation: sc-blink 1s steps(2) infinite; }
@@ -232,6 +257,7 @@
     .sc-head .sc-spacer { display: none; }
     .sc-log { padding: 12px 10px; }
     .sc-user { max-width: 92%; }
+    .sc-queue { margin-bottom: 6px; }
     .sc-foot { padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
     .sc-hint { display: none; }
     .sc-waiting { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }
@@ -248,6 +274,8 @@
     .sc-input { min-height: 44px; font-size: 16px; }
     .sc-question-text { font-size: 16px; padding: 9px 10px; }
     .sc-attach { display: inline-flex; }
+    .sc-wait { min-height: 52px; padding-right: 52px; }
+    .sc-wait-x { width: 44px; height: 44px; border-radius: 22px; font-size: 15px; }
   }
 </style>
 
@@ -265,6 +293,7 @@
   <div class="sc-foot">
     <button type="button" class="sc-waiting sc-stale" id="sc-stale" hidden></button>
     <button type="button" class="sc-waiting" id="sc-waiting" hidden></button>
+    <div class="sc-queue" id="sc-queue" aria-label="Messages the session has not started on"></div>
     <div class="sc-menu" id="sc-menu" hidden></div>
     <div class="sc-row">
       <button type="button" class="sc-btn sc-attach" id="sc-attach" title="Attach an image" aria-label="Attach an image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></button>
@@ -609,10 +638,18 @@
     const el = document.createElement("div");
     switch (ev.kind) {
       case "user": {
-        el.className = "sc-user";
-        const via = document.createElement("span"); via.className = "sc-via"; via.textContent = ev.via === "web" ? "you · web" : "you · terminal";
-        el.append(via, document.createTextNode(ev.text || ""));
+        // Waiting its turn: drawn over the message box (`drawQueue`), where it
+        // can be taken back. Moved: the session started on it later, and it is
+        // written again where it did. Neither is in the conversation here.
+        if (ev.state === "queued" || ev.state === "moved") { el.hidden = true; el.className = "sc-off-log"; break; }
+        const cancelled = ev.state === "cancelled";
+        el.className = "sc-user" + (cancelled ? " sc-cancelled" : "");
+        const via = document.createElement("span"); via.className = "sc-via";
+        via.textContent = (ev.via === "web" ? "you · web" : "you · terminal") + (cancelled ? " · cancelled before the session read it" : "");
+        if (cancelled) { const struck = document.createElement("span"); struck.className = "sc-struck"; struck.textContent = ev.text || ""; el.append(via, struck); }
+        else el.append(via, document.createTextNode(ev.text || ""));
         if (Array.isArray(ev.images) && ev.images.length) el.append(thumbs(ev.images));
+        if (ev.note) { const note = document.createElement("span"); note.className = "sc-user-note"; note.textContent = ev.note; el.append(note); }
         break;
       }
       case "assistant":
@@ -806,6 +843,119 @@
     setTimeout(() => node.classList.remove("sc-flash"), 2500);
   };
 
+  // ------------------------------------------- messages that wait their turn
+  // Two kinds, one place. `S.sending`: typed here and written to the inbox,
+  // not yet in the session's log. And the ones the session has read and not
+  // started on — a turn is running, or a card is up: its event says
+  // `state: "queued"`, and the head lists them too (`queued`), because the
+  // page loads the newest events only. Each has ✕: the inbox document is
+  // written over as cancelled. A session that has not read it never takes
+  // it; one that holds it drops it; one already answering says so on the
+  // message. Ids are the inbox document's, with or without its "inbox-".
+  const queueBox = $("sc-queue");
+  const waitNodes = new Map();        // mid -> node
+  S.sending = new Map();              // mid -> { text, images, via }
+  S.cancelling = new Set();           // mids whose cancel has been written
+  const bare = (mid) => String(mid || "").replace(/^inbox-/, "");
+  function waitingMessages() {
+    const byMid = new Map();
+    for (const ev of S.events) if (ev && ev.kind === "user" && ev.mid && ev.state !== "moved") byMid.set(bare(ev.mid), ev);
+    const head = S.lastHead && S.lastHead.sid === S.sid ? S.lastHead : null;
+    const listed = (head && Array.isArray(head.queued)) ? head.queued.filter((q) => q && q.mid) : [];
+    const rows = [];
+    for (const [mid, ev] of byMid) {
+      if (ev.state === "queued") rows.push({ mid, at: ev.i, text: ev.text || "", images: Array.isArray(ev.images) ? ev.images : [], more: 0, stage: "queued" });
+    }
+    // Listed and not loaded: what the head has of it, until its chunk comes.
+    // Listed and loaded as anything else: the event is the later word.
+    for (const q of listed) {
+      if (!byMid.has(bare(q.mid))) rows.push({ mid: bare(q.mid), at: Number(q.i) || 0, text: q.text || "", images: [], more: Number(q.images) || 0, stage: "queued" });
+    }
+    rows.sort((a, b) => a.at - b.at);
+    for (const mid of [...S.sending.keys()]) {
+      if (byMid.has(mid) || listed.some((q) => bare(q.mid) === mid)) S.sending.delete(mid);
+    }
+    for (const [mid, m] of S.sending) rows.push({ mid, text: m.text, images: m.images, more: 0, stage: "sending", via: m.via });
+    return rows;
+  }
+  function waitVia(row, state) {
+    if (S.cancelling.has(row.mid)) return "you · web · cancelling…";
+    if (row.stage === "queued") {
+      return state === "ended" ? "you · web · not read — the session ended before it got to this"
+        : state === "stale" ? "you · web · waiting — the session is not answering"
+        : "you · web · waiting — the session reads it when this turn ends";
+    }
+    // A message typed at a session that is not there says so, instead of
+    // "sending…" for ever.
+    return state === "stale"
+      ? "you · web · not delivered — the session is not answering. It will be read only if that session comes back; a restarted one starts clean."
+      : state === "deaf"
+      ? "you · web · not read yet — the session cannot reach its inbox. It is kept, and read when the session can again."
+      : row.via;
+  }
+  function waitNode(row) {
+    const el = document.createElement("div");
+    el.className = "sc-user sc-wait " + (row.stage === "sending" ? "sc-pending" : "sc-queued");
+    el.dataset.mid = row.mid; el.dataset.text = row.text;
+    const via = document.createElement("span"); via.className = "sc-via";
+    const body = document.createElement("span"); body.className = "sc-wait-text"; body.textContent = row.text;
+    el.append(via, body);
+    if (row.images.length) el.append(thumbs(row.images));
+    else if (row.more) { const more = document.createElement("span"); more.className = "sc-via"; more.textContent = "with " + row.more + " image(s)"; el.append(more); }
+    const x = document.createElement("button"); x.type = "button"; x.className = "sc-wait-x"; x.textContent = "✕";
+    x.title = "Cancel — take this message back before the session starts on it";
+    x.setAttribute("aria-label", "Cancel this message");
+    x.onclick = () => cancelWaiting(row.mid);
+    el.append(x);
+    return el;
+  }
+  function drawQueue() {
+    const stick = atBottom();
+    const state = S.state || "live";
+    const rows = waitingMessages()
+      // Taken back at a session that will not answer: there is nobody to
+      // confirm it, and the next session is not handed a cancelled message.
+      .filter((row) => !(S.cancelling.has(row.mid) && (state === "ended" || state === "stale")));
+    const keep = new Set(rows.map((row) => row.mid));
+    for (const [mid, node] of waitNodes) if (!keep.has(mid)) { node.remove(); waitNodes.delete(mid); }
+    let added = false;
+    rows.forEach((row, at) => {
+      const sig = JSON.stringify([row.stage, row.text, row.images.length, row.more]);
+      let node = waitNodes.get(row.mid);
+      if (!node) added = true;
+      if (!node || node.dataset.sig !== sig) {
+        const fresh = waitNode(row); fresh.dataset.sig = sig;
+        if (node) node.replaceWith(fresh);
+        waitNodes.set(row.mid, node = fresh);
+      }
+      if (queueBox.children[at] !== node) queueBox.insertBefore(node, queueBox.children[at] || null);
+      const leaving = S.cancelling.has(row.mid);
+      node.classList.toggle("sc-leaving", leaving);
+      node.querySelector(".sc-wait-x").disabled = leaving;
+      const via = node.querySelector(".sc-via"), text = waitVia(row, state);
+      if (via.textContent !== text) via.textContent = text;
+    });
+    // The tray is a third of the screen at most and scrolls past that: the
+    // one just typed is the last, and is the one being looked for.
+    if (added) queueBox.scrollTop = queueBox.scrollHeight;
+    if (stick) log.scrollTop = log.scrollHeight;
+  }
+  async function cancelWaiting(mid) {
+    if (!mid || !S.sid || S.cancelling.has(mid)) return;
+    S.cancelling.add(mid); drawQueue();
+    // Over the same document, not beside it: a session that has not read the
+    // message then never reads one, with no order of two writes to lose.
+    // `put` merges, so the words and the pictures are emptied by name; the
+    // new `seq` is what lets a session that reads by seq find it again.
+    try { await C.put("responses", "inbox-" + mid, { doc: "inbox", sid: S.sid, id: mid, seq: Date.now(), text: "", images: [], cancelled: true }); }
+    catch (e) { S.cancelling.delete(mid); drawQueue(); alert("Not cancelled: " + e.message); return; }
+    // Not in the session's log: it was never read, and now will not be. One
+    // the session holds stays, saying "cancelling…", until the session's own
+    // word on it arrives — cancelled, or already started on.
+    S.sending.delete(mid);
+    drawQueue();
+  }
+
   // The page keeps a per-question answer draft in memory; when every question
   // has an answer (or was skipped), the whole set is submitted so the harness
   // can hand the model one answers object.
@@ -858,9 +1008,10 @@
     for (const ev of events) {
       const key = ev.i, json = JSON.stringify(ev);
       if (S.json.get(key) === json) continue;
-      if (ev.kind === "user" && ev.via === "web" && !S.nodes.has(key)) {
-        const echo = [...log.querySelectorAll(".sc-pending")].find((n) => n.dataset.text === (ev.text || ""));
-        if (echo) echo.remove();
+      if (ev.kind === "user" && ev.via === "web" && !ev.mid && !S.nodes.has(key)) {
+        // An echo that does not say which message it is: by its words.
+        const echo = [...S.sending].find(([, m]) => m.text === (ev.text || ""));
+        if (echo) S.sending.delete(echo[0]);
       }
       const fresh = nodeFor(ev), old = S.nodes.get(key);
       if (old) old.replaceWith(fresh);
@@ -873,6 +1024,7 @@
       }
       S.nodes.set(key, fresh); S.json.set(key, json);
     }
+    drawQueue();
     if (stick) log.scrollTop = log.scrollHeight;
   }
 
@@ -893,6 +1045,7 @@
     // `unread` event) — from the server, so it is there on a reloaded tab
     // and on another device, which a copy kept in this tab would not be.
     S.unanswered = null; S.gone = false;
+    S.sending.clear(); S.cancelling.clear(); waitNodes.clear(); queueBox.replaceChildren();
     S.sid = head.sid; S.events = []; S.nodes.clear(); S.json.clear(); S.oldest = undefined;
     log.innerHTML = ""; log.prepend(earlier); earlier.hidden = true;
     S.seq = 0; S.msgs = []; S.interrupt = 0;
@@ -1027,7 +1180,7 @@
   async function applyHead(head) {
     S.lastHead = head;
     checkPage(head);
-    if (!head) { setDot("", "waiting for the local session…"); showWaiting(null); return; }
+    if (!head) { setDot("", "waiting for the local session…"); showWaiting(null); drawQueue(); return; }
     if (head.sid !== S.sid) await resetFor(head);
     $("sc-title").textContent = head.project || "scivo-control";
     refreshDot();
@@ -1042,7 +1195,13 @@
       for (const card of (Array.isArray(head.waiting) ? head.waiting : [])) {
         if (Number.isInteger(card.i) && card.i >= 0) listenChunk(head.sid, Math.floor(card.i / chunk), false);
       }
+      // And wherever a message is waiting its turn: its event has the whole
+      // of it, and is what says when it stops waiting.
+      for (const q of (Array.isArray(head.queued) ? head.queued : [])) {
+        if (q && Number.isInteger(q.i) && q.i >= 0) listenChunk(head.sid, Math.floor(q.i / chunk), false);
+      }
       showWaiting(head);
+      drawQueue();
       earlier.hidden = !(S.oldest > 0);
       return;
     }
@@ -1050,8 +1209,9 @@
     const prevCount = S.head && S.head.sid === head.sid ? S.head.events : 0;
     S.head = head;
     let from = Math.floor(Math.max(0, prevCount - 1) / chunk);
-    S.events.forEach((ev) => { if ((ev.kind === "assistant" && !ev.done) || (ev.kind === "approval" && ev.state === "pending") || (ev.kind === "question" && ev.state === "pending")) from = Math.min(from, Math.floor(ev.i / chunk)); });
+    S.events.forEach((ev) => { if ((ev.kind === "assistant" && !ev.done) || (ev.kind === "approval" && ev.state === "pending") || (ev.kind === "question" && ev.state === "pending") || (ev.kind === "user" && ev.state === "queued")) from = Math.min(from, Math.floor(ev.i / chunk)); });
     for (let k = from; k <= to && total > 0; k++) mergeChunk(await C.get("content", chunkId(head.sid, k)));
+    drawQueue();
   }
 
   function refreshDot() {
@@ -1098,16 +1258,9 @@
       stale: "not answering for " + span(Math.max(age, unanswered)) + " — the session is stopped or gone; restart it where it runs",
       ended: "session ended — run /scivo-control again" }[state]
       + " · " + (head.model || "") + " · " + head.sid + (LIVE ? "" : " · polling"));
-    // A message typed at a session that is not there says so, instead of
-    // "sending…" for ever.
-    for (const via of log.querySelectorAll(".sc-pending .sc-via")) {
-      const waiting = via.dataset.waiting || (via.dataset.waiting = via.textContent);
-      via.textContent = S.gone
-        ? "you · web · not delivered — the session is not answering. It will be read only if that session comes back; a restarted one starts clean."
-        : state === "deaf"
-        ? "you · web · not read yet — the session cannot reach its inbox. It is kept, and read when the session can again."
-        : waiting;
-    }
+    // The waiting messages say what this state means for them.
+    S.state = state;
+    drawQueue();
   }
 
   // "10 h 13 min", not "36664s".
@@ -1336,21 +1489,21 @@
     // and each write wiped the other tab's messages from the document
     // (msja, 2026-09-28). Now nothing is shared between tabs but the clock.
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    // Shown at once; replaced by the session's own echo when it takes the message.
-    const pending = document.createElement("div");
-    pending.className = "sc-user sc-pending"; pending.dataset.text = text;
-    const via = document.createElement("span"); via.className = "sc-via";
+    // Shown at once, over the message box, with a way to take it back;
+    // replaced by the session's own echo when it takes the message.
     // An idle session reads its inbox at long intervals, and "sending…" with
     // nothing after it reads as a lost message. Say what it is waiting for.
     const wait = Math.round((S.lastHead && S.lastHead.poll_s) || 0);
-    via.textContent = "you · web · sending…" + (wait >= 2 ? " the session was idle — it looks about every " + wait + " s" : "");
-    pending.append(via, document.createTextNode(text));
-    if (images.length) pending.append(thumbs(images));
-    log.append(pending); log.scrollTop = log.scrollHeight;
+    S.sending.set(id, { text, images, via: "you · web · sending…" + (wait >= 2 ? " the session was idle — it looks about every " + wait + " s" : "") });
+    drawQueue(); log.scrollTop = log.scrollHeight;
     const body = { doc: "inbox", sid: S.sid, id, seq: Date.now(), text };
     if (images.length) body.images = images;
     try { await C.put("responses", "inbox-" + id, body); }
-    catch (e) { pending.remove(); input.value = text; S.images = images; renderChips(); alert("Not sent: " + e.message); }
+    catch (e) {
+      // Taken back while it was still on its way is not a failure to send.
+      const mine = S.sending.delete(id); drawQueue();
+      if (mine) { input.value = text; S.images = images; renderChips(); alert("Not sent: " + e.message); }
+    }
   }
   async function decide(rid, decision) {
     await C.put("responses", "approvals", { doc: "approvals", sid: S.sid, decisions: { [rid]: decision } });

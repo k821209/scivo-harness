@@ -1784,7 +1784,7 @@ class Repl:
 
         if terminal is not None and terminal in done:
             if web is not None and web in done:  # both at once: keep it for next time
-                await self.control.messages.put(web.result())
+                self.control.messages.put_back(web.result())
             self._consume_wake()
             return terminal.result(), "terminal"
         if wake is not None and wake in done and (web is None or web not in done):

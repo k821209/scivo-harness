@@ -755,3 +755,23 @@ def test_a_terminal_that_cannot_be_withdrawn_is_not_asked_and_the_page_still_ans
         await stub.control.messages.put("ok then")
     assert _input_after(stub, typed) == ("ok then", "web")
     assert stub.line.asked == 0
+
+
+def test_a_page_message_that_lost_the_turn_to_the_keyboard_keeps_its_place():
+    """Both answered at once: the keyboard's line is the turn, and the page's
+    message goes back for the next prompt — in FRONT of the ones typed after
+    it, and as the same entry, so the page can still show it and cancel it.
+    Put at the end (as a queue does) the correction arrived before the
+    message it corrects (2026-12-15)."""
+    from scivo_harness.control import Held, WebBox
+    stub = _repl(FakeLine(answers=["typed at the terminal"]))
+    stub.control = FakePage()
+    stub.control.messages = WebBox()
+    first, second = Held("first from the page", "inbox-a"), Held("then its correction", "inbox-b")
+
+    async def go():
+        stub.control.messages.hold(first)
+        stub.control.messages.hold(second)
+        return await asyncio.wait_for(stub._next_input(), 2.0)
+    assert asyncio.run(go()) == ("typed at the terminal", "terminal")
+    assert stub.control.messages.waiting() == [first, second]

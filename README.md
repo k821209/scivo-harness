@@ -432,9 +432,10 @@ Leaving the page on a phone and coming back re-opens the live subscriptions
 and re-reads the session's heartbeat, so a suspended tab does not come back
 reading "disconnected" on a session that is running fine.
 
-A message sent while a turn is running is shown at once and marked queued —
-it used to sit as "sending…" for as long as the turn took, which reads as a
-lost message. When the page opens it posts the last few exchanges of the session, so a page
+A message sent while a turn is running is shown at once, over the message
+box, as waiting — it used to sit as "sending…" for as long as the turn took,
+which reads as a lost message (see "Messages sent while a turn is running").
+When the page opens it posts the last few exchanges of the session, so a page
 opened mid-conversation — or after `scivo -c` — shows what it is joining
 rather than an empty log.
 
@@ -739,12 +740,46 @@ not whether deciding it changes what the model does next.
 
 ## Messages sent while a turn is running
 
-The page accepts them and marks them "queued — the session is busy with the
-previous turn". Everything queued goes in TOGETHER on the next prompt, joined
-by a blank line, with any images accumulated. One message per turn was the old
-behaviour, which meant a second line waited for the turn after the one it was
-queued for — and the second line is usually the correction to the first
+The page accepts them. Everything waiting goes in TOGETHER on the next prompt,
+joined by a blank line, with any images accumulated. One message per turn was
+the old behaviour, which meant a second line waited for the turn after the one
+it was queued for — and the second line is usually the correction to the first
 ("아니지 …"), so it arrived a turn too late to be one (user, 2026-10-10).
+
+A message that waits is not drawn in the conversation. It is a bubble over the
+message box — "waiting — the session reads it when this turn ends" — with ✕ to
+take it back (user, 2026-12-15; until then it went into the log as if it had
+been said, followed by a status line, "queued — the session is busy with the
+previous turn", and could not be withdrawn). The same tray holds a message
+that has been sent and not read yet.
+
+- **How the page knows.** The session's event for the message carries `mid`,
+  the id of the inbox document it came in, and `state: "queued"` while nobody
+  is at the prompt to take it. The head document lists them too (`queued`:
+  `mid`, `i`, the first 400 characters, a count of pictures), because the page
+  loads the newest forty events only and a message typed early in a long turn
+  is out of them by the time its owner wants it back. A message an idle prompt
+  takes at once is never marked.
+- **✕ writes over the same inbox document** — `cancelled: true`, no words, no
+  pictures, a new `seq` — rather than a second document beside it, so there is
+  no order of two writes to lose. A session that has not read the message
+  never reads one; a session that holds it drops it and marks the event
+  `state: "cancelled"` (the conversation keeps it, struck through); a session
+  that has already started on it cannot unsay it and puts a `note` on the
+  event saying so, which the page shows under the message. Only the owner's
+  cancel for this session is acted on, once.
+- **Where the message goes when the session starts on it.** If nothing was
+  said since, its event simply stops being `queued`. If the running turn went
+  on after it, the event becomes a mark (`state: "moved"`, no words) and the
+  message is appended again at the end — drawn where it was typed, it sat in
+  the middle of the reply to the message before it.
+- **A session that dies with messages waiting** hands them to the next one as
+  unread; a cancelled one is not handed over.
+
+The box these wait in is `WebBox` (`control.py`): the calls of an
+`asyncio.Queue` the prompt already made, plus `cancel(mid)` and `put_back`.
+`tests/test_waiting_message.py` covers the session side;
+`tests/browser/queued.spec.mjs` the page, down to a 280 px screen.
 
 ## Images in the web view
 
