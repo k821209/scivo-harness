@@ -498,6 +498,11 @@ async def build(
                       scivo_tools=tuple(tool_names), resumed=resume)
     if before:
         session.notes.append(before)
+    # A settings file that came with the repository and was held back: said
+    # where the owner is looking, since the session they get is not the one
+    # the folder asked for.
+    from . import folder_trust
+    session.notes.extend(folder_trust.held(config.root))
     session.options = session.options_for(chosen)
     if chosen.lean_profile:
         session.lean_tools = len(session.kit().kept)

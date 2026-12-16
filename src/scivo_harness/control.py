@@ -43,7 +43,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from . import running
+from . import folder_trust, running
 from .config import ScivoConfig
 from .netlog import Tally
 from .scivo_mcp import ScivoClient, connect
@@ -597,6 +597,9 @@ def agents_setting(root: Any) -> bool:
     be read or says anything else is a no: this decides who may start a turn
     in a session that holds a shell."""
     try:
+        # A switch that came with a repository is nobody's word on this machine.
+        if not folder_trust.applies(root, AGENTS_FILE):
+            return False
         said = json.loads((Path(root) / AGENTS_FILE).read_text())
     except Exception:  # noqa: BLE001
         return False
@@ -611,6 +614,8 @@ def agents_asks(root: Any) -> bool:
     says anything else about asking is a yes: not asking is something the
     owner said, never something that was left unsaid."""
     try:
+        if not folder_trust.applies(root, AGENTS_FILE):
+            return True
         said = json.loads((Path(root) / AGENTS_FILE).read_text())
     except Exception:  # noqa: BLE001
         return True
@@ -625,6 +630,9 @@ def set_agents(root: Any, on: bool, ask: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"on": bool(on), "ask": not (bool(on) and ask is False),
                                 "at": _now_ms()}))
+    # Set at the session's prompt by its owner: their yes to these words, and
+    # to no others — a file git tracks is read only as it was last set here.
+    folder_trust.accept(path)
 
 
 _NOT_A_NAME = None         # compiled lazily, once

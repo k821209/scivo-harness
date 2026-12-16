@@ -14,8 +14,11 @@ requires-python = ">=3.11"
 dependencies = [
     "claude-agent-sdk>=0.2.180",  # bundled CLI 2.1.321 knows claude-fable-5-2
     # Match co-scientist-local, which pins mcp<2. Our use is ClientSession /
-    # stdio_client / call_tool / list_tools, unchanged across both.
-    "mcp>=1.2",
+    # stdio_client / call_tool / list_tools, unchanged across both. The bound
+    # was in effect before it was written here (2026-12-16) only through
+    # co-scientist-local below: pip tried 2.3.0 first and went back to 1.30.0.
+    # Written out so this file says what an install gets.
+    "mcp>=1.2,<2",
     "prompt_toolkit>=3.0",
     # The Scivo MCP itself, so one install gets the whole harness. It is not on
     # PyPI, so this is a direct URL; that rules out publishing THIS package to

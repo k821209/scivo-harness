@@ -631,6 +631,36 @@ Config is read from `$SCIVO_PROVIDERS`, then `./.scivo/providers.toml`, then
 error, not a fallback — a typo there would otherwise load another project's
 endpoints with nothing to read.
 
+### A settings file that came with a repository
+
+Four files in a project folder decide what a session runs and where its turns
+go: `.mcp.json` (a program that is started), `.scivo/providers.toml` (the
+endpoint and the token sent to it), `.scivo/settings.json` (which provider is
+the default) and `.scivo/agents.json` (whether another agent's message starts a
+turn, and whether its tool calls ask). A file you made is applied as before. A
+file **git tracks** came with the repository — somebody else may have written
+it — and is not applied until you say yes:
+
+```bash
+scivo trust          # lists each such file and what it would set, then asks
+scivo trust --yes    # the same without the question, for a script
+```
+
+The yes is for that file as it reads now (its path and SHA-256, kept in
+`~/.config/scivo/trusted.json`, outside the project), so a `git pull` that
+changes the file asks again. Until then the session says at its start which
+files it did not apply; a held `.mcp.json` stops the start, because there is no
+session without it. A file in a repository that git could not be asked about
+(no `git` on the machine, a damaged index) is held as well and says so — "could
+not ask" is not "yours". Setting something yourself (`scivo providers use
+<name>`, `/agents on`) is a yes to what you set.
+
+Not covered: `.claude/settings.json`, `.claude/skills/` and `CLAUDE.md`. Those
+belong to the Claude Code convention, load through the SDK's own project
+setting source, and are tracked in ordinary projects on purpose — a hook in a
+cloned repository's `.claude/settings.json` is still read. Open a repository
+you did not write the way you would run its code.
+
 The endpoint must serve Anthropic `/v1/messages` **including `tool_use`** — an
 agent loop is tool calls. Recent llama.cpp `llama-server` does this natively
 (verified here against Qwen3.8-27B); a server offering only OpenAI

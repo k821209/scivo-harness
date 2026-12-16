@@ -65,6 +65,10 @@ def load(root: Path | None = None) -> ScivoConfig:
     expected = _read_project_id(root)
 
     if mcp_path.is_file():
+        from . import folder_trust
+        if not folder_trust.applies(root, MCP_FILE):
+            # It names a program, and this harness would start it.
+            raise ConfigError(folder_trust.sentence(root, MCP_FILE))
         try:
             servers = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]
         except (json.JSONDecodeError, KeyError) as exc:

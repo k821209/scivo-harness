@@ -152,6 +152,10 @@ def _parser() -> argparse.ArgumentParser:
     resume = sub.add_parser("resume", help="pick a session from the list and continue it")
     resume.add_argument("target", nargs="?", help="row number or id prefix; omit to choose from the list")
     sub.add_parser("doctor", help="check the wiring")
+    trust = sub.add_parser(
+        "trust", help="say yes to the settings files in this folder that came with its repository")
+    trust.add_argument("--yes", action="store_true",
+                       help="apply them as they read now, without being asked")
     sub.add_parser("tools", help="show what each profile loads")
     providers = sub.add_parser("providers", help="list configured model endpoints")
     providers.add_argument("--init", action="store_true",
@@ -636,6 +640,9 @@ async def _providers(args) -> int:
         return 0
 
     providers = load_all()
+    from . import folder_trust
+    for note in folder_trust.held(find_root()):
+        print(ui.yellow(f"  ! {note}"))
     for name, provider in sorted(providers.items()):
         mark = ui.green("*") if name == args.provider else " "
         target = provider.base_url or "api.anthropic.com"
@@ -1088,6 +1095,44 @@ def _update_and_relaunch(args, plan: dict) -> int:
     return 0   # not reached
 
 
+async def _trust(args) -> int:
+    """`scivo trust`: the owner's yes to the settings files here that git
+    tracks. Each is shown with what it would decide; the yes is for the files
+    as they read now, and is kept outside the project."""
+    from . import folder_trust
+
+    root = find_root()
+    waiting = folder_trust.waiting(root)
+    if not waiting:
+        print(ui.dim(f"  nothing under {root} is waiting for a yes: no settings file here came "
+                     "with a repository, or each was already said yes to as it reads now."))
+        return 0
+    for rel, _path in waiting:
+        print(ui.yellow(f"  ! {folder_trust.sentence(root, rel)}"))
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print(ui.red("  not applied: nobody is at this terminal to ask. "
+                         "`scivo trust --yes` says yes without being asked."), file=sys.stderr)
+            return 1
+        try:
+            answer = input(f"  Apply {'this file' if len(waiting) == 1 else 'these files'} "
+                           "as they read now? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in {"y", "yes"}:
+            print(ui.dim("  left as it was: not applied."))
+            return 1
+    for _rel, path in waiting:
+        folder_trust.accept(path)
+    left = folder_trust.waiting(root)
+    if left:
+        print(ui.red("  could not keep the yes for: " + ", ".join(rel for rel, _ in left)),
+              file=sys.stderr)
+        return 1
+    print(ui.green("  applied from the next start") + ui.dim(f"   (kept in {folder_trust.store_path()})"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     # Last line of defence for the terminal. Every in-process path already
     # restores what it changed, but a crash, a hard SystemExit or an exec skips
@@ -1111,6 +1156,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "status": _status,
         "doctor": _doctor,
+        "trust": _trust,
         "tools": _tools,
         "providers": _providers,
         "shim": _shim,

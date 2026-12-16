@@ -20,6 +20,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import folder_trust
+
 BUILTIN_NAME = "anthropic"
 
 # Credentials the harness never supplies, stores or intermediates. We set none
@@ -62,8 +64,9 @@ def _project_root() -> Path:
     return find_root()
 
 
+PROJECT_FILE = ".scivo/providers.toml"
 SEARCH_PATHS = (
-    lambda: _project_root() / ".scivo" / "providers.toml",
+    lambda: _project_root() / PROJECT_FILE,
     lambda: Path.home() / ".config" / "scivo" / "providers.toml",
 )
 
@@ -264,9 +267,14 @@ def _config_path() -> Path | None:
         if not path.is_file():
             raise ProviderError(f"$SCIVO_PROVIDERS points at {path}, which is not a file.")
         return path
-    for resolve in SEARCH_PATHS:
+    for place, resolve in enumerate(SEARCH_PATHS):
         candidate = resolve()
         if candidate and candidate.is_file():
+            # The project's own file comes first, and a project folder can be
+            # somebody else's repository: a provider file that came with it
+            # would pick where the conversation goes (folder_trust).
+            if place == 0 and not folder_trust.applies(_project_root(), PROJECT_FILE):
+                continue
             return candidate
     return None
 
@@ -324,9 +332,16 @@ def chosen_name(root: Path, flag: str | None) -> tuple[str, str]:
     if flag:
         return flag, "--provider"
     path = root / SETTINGS_FILE
+    stands = folder_trust.standing(root, SETTINGS_FILE)
+    if stands in {"came", "unknown"}:
+        # Which provider is which company the conversation goes to.
+        how = ("came with the repository" if stands == "came"
+               else "is in a repository git could not be asked about")
+        return BUILTIN_NAME, (f"default — {path} {how} and is not applied "
+                              f"(`{folder_trust.COMMAND}`)")
     try:
         name = json.loads(path.read_text(encoding="utf-8")).get("provider")
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         name = None
     if name:
         return name, f"set with `scivo providers use` ({path})"
@@ -348,6 +363,8 @@ def set_default(root: Path, name: str) -> Path:
         settings["provider"] = name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    # Chosen by the owner, here: their yes to the file as it now reads.
+    folder_trust.accept(path)
     return path
 
 

@@ -54,6 +54,15 @@ def _netlog_to_tmp(tmp_path, monkeypatch):
 
 
 @_pytest.fixture(autouse=True)
+def _yeses_to_tmp(tmp_path, monkeypatch):
+    """Never the real store of what the owner said yes to
+    (~/.config/scivo/trusted.json): a test must not add a yes to it."""
+    from scivo_harness import folder_trust
+    monkeypatch.setattr(folder_trust, "store_path", lambda: tmp_path / "trusted-store" / "trusted.json")
+    folder_trust.forget()
+
+
+@_pytest.fixture(autouse=True)
 def _no_compaction_window_from_the_session(monkeypatch):
     """A harness session sets CLAUDE_CODE_AUTO_COMPACT_WINDOW for the CLI it
     starts, and the shell of that session — where these tests are run by the
