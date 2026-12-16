@@ -1269,7 +1269,9 @@
     S.gone = state === "stale";
     // Said where the owner looks, for as long as it is so: another agent can
     // start a turn here, and `/agents off` in the session is what ends that.
-    setDot(state, { live: "connected" + (head.agents ? " · open to agents" : ""),
+    // `agents_ask` false is `/agents noask`: such a turn runs with nobody
+    // asked — only the word false, so a head that does not say reads as asking.
+    setDot(state, { live: "connected" + (head.agents ? " · open to agents" + (head.agents_ask === false ? ", not asking you" : "") : ""),
       deaf: "not receiving for " + span(Date.now() - deaf) + " — the session is running but cannot read its inbox; what you type is kept until it can",
       stale: "not answering for " + span(Math.max(age, unanswered)) + " — the session is stopped or gone; restart it where it runs",
       ended: "session ended — run /scivo-control again" }[state]

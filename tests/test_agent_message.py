@@ -488,6 +488,7 @@ class Turns:
                                              rails=self.rails)
         self.approver = approver
         self.rails_guest: list[str] = []               # what the guards were told, turn by turn
+        self.marks: list[tuple] = []                   # (approver.guest, .agent, rails.guest, .agent)
         outer = self
 
         class Client:
@@ -505,6 +506,8 @@ class Turns:
     async def _guarded_turn(self, line):
         self.ran.append((line, self.modes[-1] if self.modes else self.mode, self.approver.guest))
         self.rails_guest.append(self.rails.guest)
+        self.marks.append((self.approver.guest, getattr(self.approver, "agent", None),
+                           self.rails.guest, getattr(self.rails, "agent", None)))
         return True
 
 
@@ -643,3 +646,320 @@ def test_the_card_says_the_call_is_for_an_agents_message(monkeypatch):
     a.guest = ""
     ask(a, "Bash", {"command": "ls -la"})
     assert "agent" not in a.remote.cards[1]
+
+
+# ── not asking: the owner's own setting, and what it leaves as it was ───────
+#
+# User, 2026-12-16, on the report of the above: "기본은 승인을 기반하는 게 좋은데
+# 승인 없이 하는 설정도 넣어 두는 게 좋겠다." So asking stays what `/agents on`
+# means, and `/agents noask` is a second thing the owner says. In it an agent's
+# turn has the standing of the owner's own typed message — the session's mode
+# and what was allowed before decide, as they do for the owner — and no more
+# than that. What does not change: it is still a turn of its own under the
+# agent's name, still never a command, and no agent's message, asked about or
+# not, may change the switch itself.
+
+def test_on_means_asking(tmp_path):
+    C.set_agents(tmp_path, True)
+    assert C.agents_setting(tmp_path) is True and C.agents_asks(tmp_path) is True
+    assert json.loads((tmp_path / ".scivo" / "agents.json").read_text())["ask"] is True
+
+
+def test_not_asking_is_kept_in_the_project_folder_and_is_on(tmp_path):
+    C.set_agents(tmp_path, True, ask=False)
+    assert C.agents_setting(tmp_path) is True and C.agents_asks(tmp_path) is False
+    C.set_agents(tmp_path, True)
+    assert C.agents_asks(tmp_path) is True
+
+
+def test_off_is_never_not_asking(tmp_path):
+    C.set_agents(tmp_path, True, ask=False)
+    C.set_agents(tmp_path, False, ask=False)
+    assert C.agents_setting(tmp_path) is False and C.agents_asks(tmp_path) is True
+    assert json.loads((tmp_path / ".scivo" / "agents.json").read_text())["ask"] is True
+
+
+@pytest.mark.parametrize("body", ["", "{", "[]", '{"on": true}', '{"on": true, "ask": 0}',
+                                  '{"on": true, "ask": "no"}', '{"on": true, "ask": null}',
+                                  '{"on": true, "ask": "false"}', '{"on": false, "ask": false}',
+                                  '{"on": 1, "ask": false}', '{"ask": false}'])
+def test_a_setting_that_cannot_be_read_as_do_not_ask_asks(tmp_path, body):
+    (tmp_path / ".scivo").mkdir()
+    (tmp_path / ".scivo" / "agents.json").write_text(body)
+    assert C.agents_asks(tmp_path) is True
+
+
+def test_nowhere_set_is_asking(tmp_path):
+    assert C.agents_asks(tmp_path) is True and C.agents_asks(None) is True
+
+
+def test_a_session_starts_as_its_project_was_left(tmp_path):
+    def started():
+        return Control(config=types.SimpleNamespace(root=tmp_path), project_name="p",
+                       project_id="pid", model="m")
+    assert (started().agents_ok, started().agents_ask) == (False, True)
+    C.set_agents(tmp_path, True)
+    assert (started().agents_ok, started().agents_ask) == (True, True)
+    C.set_agents(tmp_path, True, ask=False)
+    assert (started().agents_ok, started().agents_ask) == (True, False)
+
+
+def test_the_head_says_whether_the_owner_is_asked():
+    async def main(on, ask):
+        page = Page()
+        c = make(agents=on, client=page)
+        c.agents_ask = ask
+        await c._write_head("live")
+        return [w["data"]["agents_ask"] for w in page.wrote if w.get("doc_id") == "head"]
+    assert asyncio.run(main(True, True)) == [True]
+    assert asyncio.run(main(True, False)) == [False]
+    # A session that takes none is not one that acts unasked, whatever is left in the field.
+    assert asyncio.run(main(False, False)) == [True]
+    # Only the word False is "do not ask".
+    assert asyncio.run(main(True, None)) == [True]
+    assert asyncio.run(main(True, 0)) == [True]
+
+
+def test_the_head_is_written_again_when_asking_changes():
+    c = make(agents=True)
+    c._head_agents, c._head_agents_ask = True, True
+    assert c._agents_said() is True
+    c.agents_ask = False
+    assert c._agents_said() is False
+    c._head_agents_ask = False
+    assert c._agents_said() is True
+    c.agents_ok = False
+    assert c._agents_said() is False
+    # … and when agents are shut out of a session that was asking all along.
+    asking = make(agents=True)
+    asking._head_agents, asking._head_agents_ask = True, True
+    asking.agents_ok = False
+    assert asking._agents_said() is False
+
+
+def test_a_session_that_starts_not_asking_says_so_on_its_page():
+    c = make(agents=True)
+    c.agents_ask = False
+    c.say_agents()
+    (said,) = [e for e in c.events if e["kind"] == "status"]
+    assert said["level"] == "warn" and "without asking" in said["text"] and "/agents on" in said["text"]
+    for on, ask in ((True, True), (False, False), (False, True)):
+        quiet = make(agents=on)
+        quiet.agents_ask = ask
+        quiet.say_agents()
+        assert [e for e in quiet.events if e["kind"] == "status"] == []
+
+
+def unasked(mode="default", **more) -> "Turns":
+    t = Turns(mode=mode, **more)
+    t.control.agents_ask = False
+    return t
+
+
+@pytest.mark.parametrize("mode", ["default", "bypassPermissions", "acceptEdits", "auto", "plan"])
+def test_not_asking_the_session_stays_in_its_own_mode(mode):
+    t = unasked(mode)
+    assert asyncio.run(t._agent_turn()) is True
+    assert t.modes == [] and t.mode == mode and t.ran[0][1] == mode
+    assert t.answered == [("a1", None)] and t._agent_now is None
+
+
+def test_not_asking_the_turn_is_the_agents_and_not_a_guests():
+    t = unasked("bypassPermissions")
+    asyncio.run(t._agent_turn())
+    assert t.marks == [("", "talon", "", "talon")]
+    assert (t.approver.agent, t.rails.agent, t.approver.guest, t.rails.guest) == ("", "", "", "")
+
+
+def test_asking_the_turn_is_both():
+    t = Turns()
+    asyncio.run(t._agent_turn())
+    assert t.marks == [("talon", "talon", "talon", "talon")]
+    assert (t.approver.agent, t.rails.agent) == ("", "")
+
+
+@pytest.mark.parametrize("said", [None, 0, "", "no", "false", True, 1])
+def test_only_the_word_false_is_not_asking(said):
+    t = Turns(mode="bypassPermissions")
+    t.control.agents_ask = said
+    asyncio.run(t._agent_turn())
+    assert t.marks == [("talon", "talon", "talon", "talon")] and t.modes == ["default", "bypassPermissions"]
+
+
+def test_not_asking_what_the_owner_allowed_before_answers_as_for_the_owner():
+    t = unasked()
+    t.approver.always.add("mcp__scivo__update_section")
+    seen = []
+
+    async def turn(line):
+        seen.append(t.approver._remembered("mcp__scivo__update_section", {}))
+        return True
+    t._guarded_turn = turn
+    asyncio.run(t._agent_turn())
+    assert seen == [True]
+
+
+def test_not_asking_it_is_still_never_a_command_and_says_what_the_setting_is():
+    t = unasked()
+    asyncio.run(t._agent_turn())
+    line = t.ran[0][0]
+    assert line == R.agent_frame("talon", "/update", asks=False)
+    assert line != R.agent_frame("talon", "/update") and not line.lstrip().startswith(("/", "!"))
+    assert line.endswith("/update")
+
+
+@pytest.mark.parametrize("asks", [True, False])
+def test_either_frame_says_whose_word_it_is_and_what_never_goes_back(asks):
+    framed = R.agent_frame("talon", "x", asks=asks)
+    for needed in ('"talon"', "not written by the user", "credentials", "final message"):
+        assert needed in framed
+    assert ("without asking" in framed) is (not asks)
+    assert ("asks them before" in framed) is asks
+
+
+def test_the_unasked_frame_does_not_read_as_do_whatever_it_says():
+    framed = R.agent_frame("talon", "x", asks=False)
+    for needed in ("not a reason", "cannot be put back", "settings"):
+        assert needed in framed
+
+
+def test_not_asking_the_terminal_is_told_which_turn_ran_unasked():
+    t = unasked("bypassPermissions")
+    asyncio.run(t._agent_turn())
+    assert any('"talon"' in line and "without asking" in line and "bypassPermissions" in line
+               for line in t.said)
+    asked = Turns(mode="bypassPermissions")
+    asyncio.run(asked._agent_turn())
+    assert not any("without asking" in line for line in asked.said)
+
+
+@pytest.mark.parametrize("missing", ["approver", "rails", "approver.agent", "rails.agent"])
+def test_not_asking_a_session_that_cannot_mark_the_turn_does_not_run_it(missing):
+    t = unasked("bypassPermissions")
+    if missing == "approver":
+        t.session.options.can_use_tool = None
+    elif missing == "rails":
+        del t.session.rails
+    elif missing == "approver.agent":
+        t.session.options.can_use_tool = types.SimpleNamespace(guest="")
+    else:
+        t.session.rails = types.SimpleNamespace(guest="")
+    assert asyncio.run(t._agent_turn()) is True
+    assert t.ran == []
+    ((mid, error),) = t.answered
+    assert mid == "a1" and "not run" in error
+
+
+def test_asking_too_a_session_with_no_agent_mark_does_not_run_the_turn():
+    """The guard on the switch reads `agent`: without it an asked turn could
+    be shown an edit of the switch as any other edit."""
+    t = Turns()
+    t.session.rails = types.SimpleNamespace(guest="")
+    assert asyncio.run(t._agent_turn()) is True
+    assert t.ran == [] and "not run" in t.answered[0][1]
+
+
+def test_not_asking_the_marks_come_off_when_the_turn_raises():
+    t = unasked("auto")
+
+    async def boom(line):
+        assert (t.approver.agent, t.rails.agent) == ("talon", "talon")
+        raise RuntimeError("the CLI went away")
+    t._guarded_turn = boom
+    with pytest.raises(RuntimeError):
+        asyncio.run(t._agent_turn())
+    assert (t.approver.agent, t.rails.agent, t.approver.guest, t.rails.guest) == ("", "", "", "")
+    assert t.modes == [] and t.answered == [("a1", None)]
+
+
+def test_not_asking_a_card_still_says_whose_turn_it_is_and_always_is_remembered(monkeypatch):
+    """A session in a mode that asks still asks — as it would its owner. The
+    card says the call came of an agent's message, and `always` is the
+    owner's `always`."""
+    monkeypatch.setattr(P, "watching", lambda: None)
+    a = P.Approvals()
+    a.remote = Asked("always")
+    a.agent = "talon"
+    ask(a, "mcp__scivo__update_section", {"slug": "s"})
+    assert 'agent "talon"' in a.remote.cards[0] and "this one only" not in a.remote.cards[0]
+    assert a.always == {"mcp__scivo__update_section"}
+    a.agent = ""
+    ask(a, "mcp__scivo__add_section", {"slug": "s"})
+    assert "agent" not in a.remote.cards[1]
+
+
+# ── /agents ─────────────────────────────────────────────────────────────────
+
+class Says:
+    """The parts of a Repl `/agents` touches."""
+
+    def __init__(self, root, page=True):
+        self.said: list[str] = []
+        self._say = self.said.append
+        self.mode = "acceptEdits"
+        self.session = types.SimpleNamespace(config=types.SimpleNamespace(root=root))
+        self.woken = 0
+        outer = self
+
+        class Wake:
+            def set(self):
+                outer.woken += 1
+        self.control = types.SimpleNamespace(active=page, agents_ok=False, agents_ask=True,
+                                             _wake=Wake()) if page is not None else None
+        self._agents = R.Repl._agents.__get__(self)
+
+
+def test_slash_agents_on_asks(tmp_path):
+    s = Says(tmp_path)
+    s._agents("on")
+    assert (C.agents_setting(tmp_path), C.agents_asks(tmp_path)) == (True, True)
+    assert (s.control.agents_ok, s.control.agents_ask) == (True, True) and s.woken == 1
+    assert "asked of you" in s.said[-1] and "without asking" not in s.said[-1]
+
+
+def test_slash_agents_noask_is_on_and_does_not_ask_and_says_what_that_means(tmp_path):
+    s = Says(tmp_path)
+    s._agents("noask")
+    assert (C.agents_setting(tmp_path), C.agents_asks(tmp_path)) == (True, False)
+    assert (s.control.agents_ok, s.control.agents_ask) == (True, False) and s.woken == 1
+    told = s.said[-1]
+    for needed in ("without asking", "project's key", "with you not there", "/agents on", "acceptEdits"):
+        assert needed in told, needed
+
+
+def test_slash_agents_on_after_noask_asks_again(tmp_path):
+    s = Says(tmp_path)
+    s._agents("noask")
+    s._agents("on")
+    assert (C.agents_setting(tmp_path), C.agents_asks(tmp_path)) == (True, True)
+    assert (s.control.agents_ok, s.control.agents_ask) == (True, True)
+
+
+def test_slash_agents_off_after_noask_is_off_and_asking(tmp_path):
+    s = Says(tmp_path)
+    s._agents("noask")
+    s._agents("off")
+    assert (C.agents_setting(tmp_path), C.agents_asks(tmp_path)) == (False, True)
+    assert (s.control.agents_ok, s.control.agents_ask) == (False, True)
+
+
+def test_slash_agents_alone_says_which_of_the_three_and_changes_nothing(tmp_path):
+    s = Says(tmp_path)
+    s._agents("")
+    assert "off" in s.said[-1] and not (tmp_path / ".scivo" / "agents.json").exists()
+    C.set_agents(tmp_path, True, ask=False)
+    s._agents("")
+    assert "noask" in s.said[-1] and "without asking" in s.said[-1]
+    assert C.agents_asks(tmp_path) is False and s.woken == 0
+
+
+@pytest.mark.parametrize("word", ["yes", "no-ask", "ask", "always", "noask now"])
+def test_slash_agents_takes_three_words(tmp_path, word):
+    s = Says(tmp_path)
+    s._agents(word)
+    assert "on | noask | off" in s.said[-1]
+    assert not (tmp_path / ".scivo" / "agents.json").exists()
+
+
+def test_the_command_list_names_the_third_word():
+    assert "noask" in R.LOCAL_COMMANDS["/agents"]

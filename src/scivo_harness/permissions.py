@@ -171,6 +171,12 @@ class Approvals:
         # in the turn is remembered after it: a yes given to one's own work
         # was not given to a stranger's request.
         self.guest: str = ""
+        # The same name in every turn an agent's message started, also where
+        # the owner has said such a turn runs without the above (`/agents
+        # noask`): then `guest` is "" and what was allowed before answers as
+        # it does for the owner, but a card that does go up still says whose
+        # message the call came of.
+        self.agent: str = ""
         # One question at a time. A model that emits five update_section calls
         # in one turn gets five permission requests at once; answered
         # concurrently they were five prompts on screen and five threads
@@ -351,6 +357,9 @@ class Approvals:
         if self.guest:
             remembers = (f'asked for a message from agent "{self.guest}", not for something '
                          "you typed — `a` allows this one only")
+        elif self.agent:
+            remembers = ((remembers + " · " if remembers else "")
+                         + f'asked for a message from agent "{self.agent}", not for something you typed')
         ui.clear_activity()
         print()
         print(ui.yellow(f"  permission  {describe(tool_name, payload)}"))

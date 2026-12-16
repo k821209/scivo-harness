@@ -791,7 +791,10 @@ session could take such a message: "에이전트 말로 표시"). It is off unti
 owner says `/agents on` in the session; `/agents off` ends it, and `/agents`
 alone says which. The switch is kept in `<project>/.scivo/agents.json`, so it
 is this project's on this machine, and a restarted session starts as the last
-one was left. A file that is missing or cannot be read is "off".
+one was left. A file that is missing or cannot be read is "off". `/agents
+noask` is a third word, for an owner who wants the message acted on with
+nobody asked — see "Not asking" below; everything before that describes
+`/agents on`.
 
 This session holds a shell and a key that reaches the account, and the name on
 an agent's message is that agent's own word. So the message is kept apart from
@@ -850,8 +853,54 @@ credential file being in it. The read-only Scivo tools run unasked as in any
 turn; the agent's key already reaches those records. Everything else rests on
 the model reading the note at the top of the message.
 
+### Not asking — `/agents noask`
+
+User, 2026-12-16, on the above: "기본은 승인을 기반하는 게 좋은데 승인 없이 하는
+설정도 넣어 두는 게 좋겠다." So asking stays what `on` means, and not asking is
+something the owner says in so many words: `/agents noask` writes `{"on": true,
+"ask": false}`, and only that reads as "do not ask" — a file that is off, or
+says anything else about `ask`, asks. `/agents on` goes back to asking, and
+`/agents off` then `on` never comes back as `noask`.
+
+In a `noask` session an agent's turn has **the standing of the owner's own
+typed message, and no more**: the session's permission mode is left as it is,
+what the owner allowed "always" answers, "always" on a card is remembered, and
+the read guard is off. So a session in `default` still puts up the cards it
+would put up for its owner — nothing is special-cased for agents — and one in
+`bypassPermissions` or `auto` asks for nothing. There is no mode in which an
+agent's message is allowed what the owner's own would be asked about.
+
+What does not change with it: the message is still its own document and its
+own turn, still shown as `agent · <name>`, still never a command, still within
+the limits above. The note the model reads says the session acts unasked and
+that this is permission, not a reason (`agent_frame(…, asks=False)`), and a
+card that does go up says whose message the call came of.
+
+And one thing holds in EVERY agent's turn, asked about or not: **it cannot
+change the switch.** `Guardrails.on_agent_switch` refuses a call that would
+write `.scivo/agents.json` — a write tool on that path, any tool given that
+file or its folder as a place to save to, a shell command that names the file
+— for as long as the turn is marked as an agent's (`agent`, set beside
+`guest`). Otherwise one message could turn a session that asks into one that
+does not, for every session after it. Not seen: a shell command that reaches
+the file without naming it.
+
+It is said where the owner looks: `/agents noask` prints what it opens, the
+header reads `connected · open to agents, not asking you`, each such turn
+starts with a line in the terminal, a session that starts in a project left at
+`noask` says so on its page, and the head carries `agents_ask: false` so the
+connector can tell the sender.
+
+**What `noask` opens.** Whoever holds the project's key — or whatever can steer
+an agent that holds it, such as an instruction planted in a document that
+agent reads — can have the session act on this machine with nobody watching,
+up to what the session's own mode allows. In `bypassPermissions` that is a
+shell. The 12-an-hour limit and the note at the top of the message are what is
+left.
+
 `tests/test_agent_message.py` covers the session side, `tests/
-test_guest_reads.py` the read guard, `tests/browser/agent.spec.mjs` the page.
+test_guest_reads.py` the read guard, `tests/test_agent_switch.py` the guard on
+the switch, `tests/browser/agent.spec.mjs` the page.
 
 ## Images in the web view
 

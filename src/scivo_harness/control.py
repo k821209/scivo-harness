@@ -600,12 +600,28 @@ def agents_setting(root: Any) -> bool:
     return isinstance(said, dict) and said.get("on") is True
 
 
-def set_agents(root: Any, on: bool) -> None:
+def agents_asks(root: Any) -> bool:
+    """Whether the owner is asked before an agent's message is acted on.
+
+    Yes, unless the file says `{"on": true, "ask": false}` in those words
+    (`/agents noask`). A file that is missing, cannot be read, is off, or
+    says anything else about asking is a yes: not asking is something the
+    owner said, never something that was left unsaid."""
+    try:
+        said = json.loads((Path(root) / AGENTS_FILE).read_text())
+    except Exception:  # noqa: BLE001
+        return True
+    return not (isinstance(said, dict) and said.get("on") is True and said.get("ask") is False)
+
+
+def set_agents(root: Any, on: bool, ask: bool = True) -> None:
     """Keep the switch in the project folder, so it is this project's on this
-    machine and a restarted session starts as the last one was left."""
+    machine and a restarted session starts as the last one was left. Off is
+    never "not asking": turned on again later, it asks."""
     path = Path(root) / AGENTS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"on": bool(on), "at": _now_ms()}))
+    path.write_text(json.dumps({"on": bool(on), "ask": not (bool(on) and ask is False),
+                                "at": _now_ms()}))
 
 
 _NOT_A_NAME = None         # compiled lazily, once
@@ -894,11 +910,15 @@ class Control:
     # limit; and what has been said back about each — `_replies` is what is
     # still to be written to the page's store, `_replies_said` the last word.
     agents_ok: bool = False
+    # Whether the owner is asked before an agent's message is acted on. Only
+    # the word False is "no" (`/agents noask`); see `agents_unasked`.
+    agents_ask: bool = True
     _agent_open: dict = field(default_factory=dict)
     _agent_times: list = field(default_factory=list)
     _replies: dict = field(default_factory=dict)
     _replies_said: dict = field(default_factory=dict)
     _head_agents: bool | None = None
+    _head_agents_ask: bool | None = None
     # The highest `seq` already taken in. Sent with every poll so the server
     # returns the documents it rewrites in place plus only NEW messages: this
     # poll used to fetch every message of the session, twice a second, to
@@ -1033,6 +1053,7 @@ class Control:
             asyncio.create_task(self._listener(), name="scivo-control-listener"),
         ]
         self.status("connected — this session is now driven from here as well as the terminal")
+        self.say_agents()
         self.post_unread()
         return self.link
 
@@ -1520,7 +1541,30 @@ class Control:
     def __post_init__(self) -> None:
         self.messages.on_take = self._web_taken
         self.messages.on_strand = self._web_waits
-        self.agents_ok = agents_setting(getattr(self.config, "root", None))
+        root = getattr(self.config, "root", None)
+        self.agents_ok = agents_setting(root)
+        self.agents_ask = agents_asks(root)
+
+    @property
+    def agents_unasked(self) -> bool:
+        """An agent's message is acted on here with its owner not asked."""
+        return bool(self.agents_ok) and self.agents_ask is False
+
+    def _agents_said(self) -> bool:
+        """Does the head on the page say what the session now holds about
+        agents? The connector reads both there before it writes."""
+        return (bool(self.agents_ok) == self._head_agents
+                and (not self.agents_unasked) == self._head_agents_ask)
+
+    def say_agents(self) -> None:
+        """Said once when the page comes up in a project left at
+        `/agents noask`: the setting outlives the session that made it, and
+        this one would otherwise act on a stranger's word with nothing on
+        screen saying it might."""
+        if self.agents_unasked:
+            self.status("agents: on, and their messages are acted on without asking you "
+                        "(`/agents noask`, kept from an earlier session). `/agents on` goes "
+                        "back to asking, `/agents off` shuts them out.", level="warn")
 
     def _web_waits(self, held: Held) -> None:
         """Nobody is at the prompt to take this message: the page draws it as
@@ -2032,6 +2076,7 @@ class Control:
         self._head_queued = self._queued()
         self._head_deaf = self._deaf_since
         self._head_agents = bool(self.agents_ok)
+        self._head_agents_ask = not self.agents_unasked
         await self._call("put_page_data", pub_id=self.link.pub_id, collection="content",
                          doc_id="head", data={
                              "sid": self.sid, "rev": self._rev, "state": state,
@@ -2089,6 +2134,11 @@ class Control:
                              # it writes: off, or a session too old to say,
                              # and nothing is sent.
                              "agents": self._head_agents,
+                             # False: an agent's message is acted on with
+                             # the owner not asked (`/agents noask`). The
+                             # connector tells the sender, and the page says
+                             # it in the header.
+                             "agents_ask": self._head_agents_ask,
                              # Not None: this session's reads of its inbox
                              # are failing, since then. A reader that sees a
                              # fresh beat beside this must not call the
@@ -2316,7 +2366,7 @@ class Control:
                     # A message began to wait, was taken, or was taken back.
                     or self._queued() != getattr(self, "_head_queued", [])
                     # Agents were let in, or shut out: the connector reads it.
-                    or bool(self.agents_ok) != self._head_agents
+                    or not self._agents_said()
                     # Deaf, or no longer: said when it happens.
                     or self._deaf_since != self._head_deaf
                     or self._lease_due):
