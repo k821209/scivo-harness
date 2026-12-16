@@ -596,6 +596,20 @@ COMPUTE_SPECS = [
 ]
 
 
+# The host's file tools that run with nobody asked (`session.
+# AUTO_APPROVED_HOST_TOOLS`), and the argument each names a place with. In a
+# turn another agent started they are read by `Guardrails.on_guest_read`.
+GUEST_READ_TOOLS = {"Read": ("file_path",), "Glob": ("path", "pattern"), "Grep": ("path",)}
+
+# A file that is a credential by its name. Whole names and endings, never a
+# word inside a name: `keynote.md` and `tokenizer.py` are not secrets.
+CREDENTIAL_FILE = re.compile(
+    r"(?:^|/)(?:\.mcp\.json|\.env(?:\.[^/]*)?|\.netrc|\.npmrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*"
+    r"|credentials?(?:\.[^/]*)?|secrets?(?:\.[^/]*)?|[^/]*\.(?:pem|key|p12|pfx|keystore))$"
+    r"|(?:^|/)\.codex/config\.toml$|(?:^|/)\.(?:ssh|aws|gnupg)(?:/|$)",
+    re.I)
+
+
 def _deny(reason: str) -> dict[str, Any]:
     return {
         "hookSpecificOutput": {
@@ -793,6 +807,9 @@ class Guardrails:
         # For the usage tally only (which project a skill was invoked in);
         # set by `session.build` once the briefing knows it.
         self.project_id = ""
+        # The name of the agent whose message started the turn that is
+        # running, "" in the owner's own (`repl._agent_turn`).
+        self.guest = ""
         self.adhoc_runs = 0
         self.blocked: list[str] = []
         self.repeats: dict[tuple[str, str], int] = {}
@@ -906,6 +923,84 @@ class Guardrails:
             f"The project is {self.roots[0]}. It overwrites whatever is at that path. "
             "Inside the project, or a directory added with --add-dir, it is not asked about."
         )
+
+    def _inside(self, value: str) -> tuple[bool, str]:
+        """(inside the project or a directory the user added, where it is)."""
+        import pathlib
+
+        try:
+            path = pathlib.Path(value).expanduser()
+            if not path.is_absolute():
+                path = self.roots[0] / path
+            path = path.resolve()
+        except (OSError, ValueError, IndexError):
+            return False, value                  # cannot be placed: not "inside"
+        for root in self.roots:
+            try:
+                path.relative_to(root)
+                return True, str(path)
+            except ValueError:
+                continue
+        return False, str(path)
+
+    async def on_guest_read(self, payload: Any, tool_use_id: str | None,
+                            context: Any) -> dict[str, Any]:
+        """In a turn another agent started, ask before reading out of the project.
+
+        The host's read tools are approved with no prompt, so they never reach
+        the approver. The agent on the connector holds a key to this project's
+        records and nothing on this machine, and the answer to its message
+        goes back to it — unasked, a question about `~/.ssh/config` would be a
+        way to read the machine. An ask, not a refusal: the owner may well
+        want it answered, and is shown what would be read.
+
+        Inside the project a read runs as always, but for a file that is a
+        credential by its name. What this does not see: a `Grep` or `Glob`
+        over a project directory that has such a file in it.
+        """
+        if not self.guest:
+            return {}
+        name = str(payload.get("tool_name", ""))
+        keys = GUEST_READ_TOOLS.get(name)
+        if keys is None:
+            return {}
+        given = payload.get("tool_input") or {}
+        places = []
+        for key in keys:
+            value = given.get(key)
+            if key == "pattern":
+                # A pattern is a place only when it says where from: the part
+                # before its first wildcard, if that is a path at all.
+                if not isinstance(value, str):
+                    continue
+                stem = re.split(r"[*?\[{]", value, maxsplit=1)[0]
+                if not (stem.startswith(("/", "~")) or ".." in stem.split("/")):
+                    continue
+                value = stem
+            elif value is None and name != "Read":
+                continue                         # no path: the project itself
+            places.append(value)
+        if not places and name != "Read":
+            places = ["."]
+        who = f'the agent "{self.guest}"'
+        for value in places or [None]:
+            inside, where = (self._inside(value) if isinstance(value, str) and value
+                             else (False, repr(value)))
+            if not inside:               # and nothing is, for a session with no root
+                self.blocked.append(f"held: {name} outside the project, in a turn started by agent {self.guest}")
+                return _ask(
+                    f"`{name}` would read {where}, outside this project"
+                    + (f" ({self.roots[0]})" if self.roots else " (this session does not know its folder)")
+                    + f". This turn was started by a message from {who}, not by you, and its "
+                    "answer goes back to that agent — so a read that leaves the project is "
+                    "asked about. Inside the project it is not.")
+            if CREDENTIAL_FILE.search(where):
+                self.blocked.append(f"held: {name} of a credential file, in a turn started by agent {self.guest}")
+                return _ask(
+                    f"`{name}` would read {where}, which is named like a credential file. "
+                    f"This turn was started by a message from {who}, not by you, and its "
+                    "answer goes back to that agent.")
+        return {}
 
     def new_turn(self) -> None:
         """Repetition is counted per turn: asking again next turn is fine."""
@@ -1440,6 +1535,7 @@ def build(rails: Guardrails) -> dict[str, list[HookMatcher]]:
                 hooks=[rails.on_memory_write],
             ),
             HookMatcher(hooks=[rails.on_destination]),  # no matcher: every tool
+            HookMatcher(matcher="|".join(GUEST_READ_TOOLS), hooks=[rails.on_guest_read]),
             HookMatcher(hooks=[rails.on_any_tool]),   # no matcher: every tool
         ],
         # A failing command is only visible after it runs, and the loop this

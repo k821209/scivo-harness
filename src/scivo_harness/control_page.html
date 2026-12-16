@@ -62,6 +62,10 @@
   .sc-user { align-self: flex-end; max-width: 85%; background: var(--user); border: 1px solid var(--line);
     padding: 8px 12px; border-radius: 12px 12px 2px 12px; white-space: pre-wrap; word-break: break-word; }
   .sc-via { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  /* Written by another agent through the connector, not typed by the owner:
+     never the owner's colour, and the label says whose it is. */
+  .sc-user.sc-agent { background: var(--panel); border-style: dashed; border-color: var(--warn); }
+  .sc-user.sc-agent > .sc-via:first-child { color: var(--warn); }
   .sc-thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .sc-thumbs img { max-height: 120px; max-width: 100%; border-radius: 6px; border: 1px solid var(--line); }
   /* Pictures waiting to be sent: a line of their own above the box, each in a
@@ -634,6 +638,10 @@
     }
   }
 
+  // A message another agent sent through the connector. The name is the
+  // agent's own word for itself — a label, shown as one. Never "you".
+  const whoAgent = (name) => "agent · " + (String(name || "").trim() || "unnamed");
+
   function nodeFor(ev) {
     const el = document.createElement("div");
     switch (ev.kind) {
@@ -643,9 +651,10 @@
         // written again where it did. Neither is in the conversation here.
         if (ev.state === "queued" || ev.state === "moved") { el.hidden = true; el.className = "sc-off-log"; break; }
         const cancelled = ev.state === "cancelled";
-        el.className = "sc-user" + (cancelled ? " sc-cancelled" : "");
+        const agent = ev.via === "agent";
+        el.className = "sc-user" + (agent ? " sc-agent" : "") + (cancelled ? " sc-cancelled" : "");
         const via = document.createElement("span"); via.className = "sc-via";
-        via.textContent = (ev.via === "web" ? "you · web" : "you · terminal") + (cancelled ? " · cancelled before the session read it" : "");
+        via.textContent = (agent ? whoAgent(ev.from) : ev.via === "web" ? "you · web" : "you · terminal") + (cancelled ? " · cancelled before the session read it" : "");
         if (cancelled) { const struck = document.createElement("span"); struck.className = "sc-struck"; struck.textContent = ev.text || ""; el.append(via, struck); }
         else el.append(via, document.createTextNode(ev.text || ""));
         if (Array.isArray(ev.images) && ev.images.length) el.append(thumbs(ev.images));
@@ -864,12 +873,14 @@
     const listed = (head && Array.isArray(head.queued)) ? head.queued.filter((q) => q && q.mid) : [];
     const rows = [];
     for (const [mid, ev] of byMid) {
-      if (ev.state === "queued") rows.push({ mid, at: ev.i, text: ev.text || "", images: Array.isArray(ev.images) ? ev.images : [], more: 0, stage: "queued" });
+      if (ev.state === "queued") rows.push({ mid, at: ev.i, text: ev.text || "", images: Array.isArray(ev.images) ? ev.images : [], more: 0, stage: "queued",
+        agent: ev.via === "agent" ? whoAgent(ev.from) : "" });
     }
     // Listed and not loaded: what the head has of it, until its chunk comes.
     // Listed and loaded as anything else: the event is the later word.
     for (const q of listed) {
-      if (!byMid.has(bare(q.mid))) rows.push({ mid: bare(q.mid), at: Number(q.i) || 0, text: q.text || "", images: [], more: Number(q.images) || 0, stage: "queued" });
+      if (!byMid.has(bare(q.mid))) rows.push({ mid: bare(q.mid), at: Number(q.i) || 0, text: q.text || "", images: [], more: Number(q.images) || 0, stage: "queued",
+        agent: q.agent ? whoAgent(q.agent) : "" });
     }
     rows.sort((a, b) => a.at - b.at);
     for (const mid of [...S.sending.keys()]) {
@@ -879,11 +890,14 @@
     return rows;
   }
   function waitVia(row, state) {
-    if (S.cancelling.has(row.mid)) return "you · web · cancelling…";
+    // Whose it is comes first: one from another agent waits in the same tray
+    // and is taken back with the same ✕, and must not read as the owner's.
+    const who = row.agent || "you · web";
+    if (S.cancelling.has(row.mid)) return who + " · cancelling…";
     if (row.stage === "queued") {
-      return state === "ended" ? "you · web · not read — the session ended before it got to this"
-        : state === "stale" ? "you · web · waiting — the session is not answering"
-        : "you · web · waiting — the session reads it when this turn ends";
+      return state === "ended" ? who + " · not read — the session ended before it got to this"
+        : state === "stale" ? who + " · waiting — the session is not answering"
+        : who + " · waiting — the session reads it when this turn ends";
     }
     // A message typed at a session that is not there says so, instead of
     // "sending…" for ever.
@@ -895,7 +909,7 @@
   }
   function waitNode(row) {
     const el = document.createElement("div");
-    el.className = "sc-user sc-wait " + (row.stage === "sending" ? "sc-pending" : "sc-queued");
+    el.className = "sc-user sc-wait " + (row.stage === "sending" ? "sc-pending" : "sc-queued") + (row.agent ? " sc-agent" : "");
     el.dataset.mid = row.mid; el.dataset.text = row.text;
     const via = document.createElement("span"); via.className = "sc-via";
     const body = document.createElement("span"); body.className = "sc-wait-text"; body.textContent = row.text;
@@ -903,8 +917,8 @@
     if (row.images.length) el.append(thumbs(row.images));
     else if (row.more) { const more = document.createElement("span"); more.className = "sc-via"; more.textContent = "with " + row.more + " image(s)"; el.append(more); }
     const x = document.createElement("button"); x.type = "button"; x.className = "sc-wait-x"; x.textContent = "✕";
-    x.title = "Cancel — take this message back before the session starts on it";
-    x.setAttribute("aria-label", "Cancel this message");
+    x.title = row.agent ? "Cancel — the session will not read this agent's message" : "Cancel — take this message back before the session starts on it";
+    x.setAttribute("aria-label", row.agent ? "Cancel this agent's message" : "Cancel this message");
     x.onclick = () => cancelWaiting(row.mid);
     el.append(x);
     return el;
@@ -920,7 +934,7 @@
     for (const [mid, node] of waitNodes) if (!keep.has(mid)) { node.remove(); waitNodes.delete(mid); }
     let added = false;
     rows.forEach((row, at) => {
-      const sig = JSON.stringify([row.stage, row.text, row.images.length, row.more]);
+      const sig = JSON.stringify([row.stage, row.text, row.images.length, row.more, row.agent || ""]);
       let node = waitNodes.get(row.mid);
       if (!node) added = true;
       if (!node || node.dataset.sig !== sig) {
@@ -1253,7 +1267,9 @@
     const deaf = !gone && head.state !== "ended" && head.deaf_since ? head.deaf_since : 0;
     const state = head.state === "ended" ? "ended" : gone ? "stale" : deaf ? "deaf" : "live";
     S.gone = state === "stale";
-    setDot(state, { live: "connected",
+    // Said where the owner looks, for as long as it is so: another agent can
+    // start a turn here, and `/agents off` in the session is what ends that.
+    setDot(state, { live: "connected" + (head.agents ? " · open to agents" : ""),
       deaf: "not receiving for " + span(Date.now() - deaf) + " — the session is running but cannot read its inbox; what you type is kept until it can",
       stale: "not answering for " + span(Math.max(age, unanswered)) + " — the session is stopped or gone; restart it where it runs",
       ended: "session ended — run /scivo-control again" }[state]

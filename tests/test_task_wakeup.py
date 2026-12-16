@@ -308,6 +308,15 @@ def test_a_dumb_prompt_is_offered_before_it_opens_but_cannot_be_interrupted():
 
 # ── on the scivo-control page ─────────────────────────────────────────────
 
+class PeekQueue(asyncio.Queue):
+    """The message box as far as the prompt reads it: the real one can be
+    looked at without taking, which is how the prompt stops joining lines at
+    another agent's message."""
+
+    def peek(self):
+        return self._queue[0] if self._queue else None
+
+
 class FakePage:
     """The control page: a question card, and whatever the owner picked."""
 
@@ -316,7 +325,7 @@ class FakePage:
         self.answer = answer
         self.asked: list[dict] = []
         self.statuses: list[str] = []
-        self.messages: asyncio.Queue = asyncio.Queue()
+        self.messages: asyncio.Queue = PeekQueue()
         self.waiting = False
 
     def status(self, text, level="info"):

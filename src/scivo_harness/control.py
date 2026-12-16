@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import re
 import secrets
 import time
 from contextlib import AsyncExitStack
@@ -59,6 +60,18 @@ UNREAD_TEXT = 20_000
 # The whole message is in the log; this is what a bubble shows of it.
 QUEUED_MAX = 20
 QUEUED_TEXT = 400
+# A message another agent wrote into this session's chat through the connector
+# (user, 2026-12-16; see `_take_agent_message`). `AGENT` is the `reviewer` its
+# document carries: the rules let a page's token write only its own label, so
+# "agent" is there only when the project's own credentials wrote it — the
+# page cannot forge one, and an agent's document never reads as the owner's.
+AGENT = "agent"
+AGENT_TEXT = 4_000         # characters in one message
+AGENT_NAME = 40            # … and in the name it gives, which is its own word
+AGENT_PER_HOUR = 12        # messages taken in an hour; each one is a model turn
+AGENT_STALE_MS = 15 * 60 * 1000    # older than this when it is read: not run
+AGENT_REPLY = 20_000       # characters of the session's answer that go back
+AGENTS_FILE = Path(".scivo") / "agents.json"
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
 # A video is not shrunk into the conversation's document the way a picture is
@@ -574,6 +587,53 @@ def page_html() -> str:
     return source.replace(PAGE_MARK, page_id(source))
 
 
+def agents_setting(root: Any) -> bool:
+    """Whether this project's sessions take messages from other agents.
+
+    Off unless the file says `{"on": true}` — a file that is missing, cannot
+    be read or says anything else is a no: this decides who may start a turn
+    in a session that holds a shell."""
+    try:
+        said = json.loads((Path(root) / AGENTS_FILE).read_text())
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(said, dict) and said.get("on") is True
+
+
+def set_agents(root: Any, on: bool) -> None:
+    """Keep the switch in the project folder, so it is this project's on this
+    machine and a restarted session starts as the last one was left."""
+    path = Path(root) / AGENTS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"on": bool(on), "at": _now_ms()}))
+
+
+_NOT_A_NAME = None         # compiled lazily, once
+_DATA_PICTURE = None
+
+
+def agent_name(given: Any) -> str:
+    """The name an agent gave, cut down to a name. It is what the agent says
+    of itself — a label on a bubble, never a reason to trust the message —
+    and it is printed inside the note the model reads, so nothing that could
+    close a quote or start a line survives."""
+    global _NOT_A_NAME
+    if _NOT_A_NAME is None:
+        _NOT_A_NAME = re.compile(r"[^\w .\-]+")
+    name = " ".join(_NOT_A_NAME.sub(" ", str(given or "")).split())[:AGENT_NAME].strip()
+    return name or "an agent"
+
+
+def _is_ms(value: Any) -> bool:
+    """A time in milliseconds, as a writer's clock gave it."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def is_agents(item: Any) -> bool:
+    """A message in the box that an agent sent, as against one the owner typed."""
+    return isinstance(item, dict) and bool(item.get("agent"))
+
+
 @dataclass
 class Held:
     """One message from the page that the session has not started on."""
@@ -612,6 +672,10 @@ class WebBox:
     def waiting(self) -> list[Held]:
         """What is in the box, oldest first."""
         return list(self._held)
+
+    def peek(self) -> Any:
+        """The next message, left where it is. None when there is none."""
+        return self._held[0].item if self._held else None
 
     def _wake_one(self) -> bool:
         while self._waiters:
@@ -824,6 +888,17 @@ class Control:
     # cancel is acted on once, and a message cancelled before this session
     # read it is never taken afterwards.
     _cancelled_ids: set = field(default_factory=set)
+    # Whether another agent may write into this chat (`/agents on`; kept in
+    # the project folder, read when the object is made). The messages taken
+    # in and not yet answered, by id; when each was taken, for the hourly
+    # limit; and what has been said back about each — `_replies` is what is
+    # still to be written to the page's store, `_replies_said` the last word.
+    agents_ok: bool = False
+    _agent_open: dict = field(default_factory=dict)
+    _agent_times: list = field(default_factory=list)
+    _replies: dict = field(default_factory=dict)
+    _replies_said: dict = field(default_factory=dict)
+    _head_agents: bool | None = None
     # The highest `seq` already taken in. Sent with every poll so the server
     # returns the documents it rewrites in place plus only NEW messages: this
     # poll used to fetch every message of the session, twice a second, to
@@ -1000,6 +1075,9 @@ class Control:
         for pending in self._questions_pending.values():
             if not pending.future.done():
                 pending.future.set_result(None)
+        for mid in list(self._agent_open):
+            self._agent_open.pop(mid)
+            self._reply(mid, "not_read", why="the session closed before it answered this")
         try:
             await self._flush()
             await self._write_head(state="ended")
@@ -1442,10 +1520,13 @@ class Control:
     def __post_init__(self) -> None:
         self.messages.on_take = self._web_taken
         self.messages.on_strand = self._web_waits
+        self.agents_ok = agents_setting(getattr(self.config, "root", None))
 
     def _web_waits(self, held: Held) -> None:
         """Nobody is at the prompt to take this message: the page draws it as
         waiting, with a way to take it back, until a turn starts on it."""
+        if is_agents(held.item) and held.mid in self._agent_open:
+            self._reply(held.mid, "waiting")
         if held.index is None or not self.active or held.index >= len(self.events):
             return
         self.events[held.index]["state"] = "queued"
@@ -1462,6 +1543,8 @@ class Control:
         is written again at the end — drawn where it was typed, it sat in the
         middle of the reply to the message before it, a screen above its own.
         """
+        if is_agents(held.item) and held.mid in self._agent_open:
+            self._reply(held.mid, "working")
         if not held.shown or held.index is None or not self.active \
                 or held.index >= len(self.events):
             return
@@ -1499,6 +1582,8 @@ class Control:
                 "text": text if len(text) <= QUEUED_TEXT else text[:QUEUED_TEXT] + "…"}
             if isinstance(item, dict) and item.get("images"):
                 row["images"] = len(item["images"])
+            if is_agents(item):
+                row["agent"] = item["agent"]
             rows.append(row)
         return rows[:QUEUED_MAX]
 
@@ -1515,6 +1600,9 @@ class Control:
             if held.index is not None and self.active and held.index < len(self.events):
                 self.events[held.index]["state"] = "cancelled"
                 self._touch(held.index)
+            if self._agent_open.pop(mid, None) is not None:
+                self._reply(mid, "cancelled", why="the owner of the session took the "
+                            "message back before the session read it")
             return
         for index in range(len(self.events) - 1, -1, -1):
             event = self.events[index]
@@ -1524,6 +1612,118 @@ class Control:
                                  "started on this message")
                 self._touch(index)
                 return
+
+    # ------------------------------------------- a message from another agent
+
+    def _take_agent_message(self, doc: dict) -> None:
+        """Another agent wrote into this chat through the connector.
+
+        User, 2026-12-16: an agent on the connector may speak to a project's
+        live session, and of the ways the session could take it the one
+        chosen was "as an agent's": shown apart from what the owner typed and
+        read as a peer's message, not an instruction. This session holds a
+        shell and a key that reaches the account, and the name on the message
+        is the agent's own word — so the message waits in the same box as the
+        owner's, is drawn the same way while it waits (the owner can take it
+        back), and is otherwise kept apart: a turn of its own (`repl`), with
+        nothing pre-approved in it (`permissions`).
+
+        Refused, with the reason written where the agent reads it: while the
+        owner has not turned this on, an empty or overlong message, one read
+        long after it was sent (or that does not say when it was), and more
+        than `AGENT_PER_HOUR` in an hour — each one taken is a model turn the
+        owner pays for, and two agents answering each other have no end.
+        """
+        mid = str(doc["id"])
+        name = agent_name(doc.get("from"))
+        text = str(doc.get("text") or "").strip()
+        why = ""
+        if not self.agents_ok:
+            why = ("this session does not take messages from agents — its owner turns "
+                   "that on in the session with /agents on")
+        elif not text:
+            why = "the message was empty"
+        elif len(text) > AGENT_TEXT:
+            why = f"a message is at most {AGENT_TEXT} characters, and this one is {len(text)}"
+        elif not _is_ms(doc.get("sent")):
+            why = "the message does not say when it was sent"
+        elif _now_ms() - doc["sent"] > AGENT_STALE_MS:
+            # A session that could not read for a while catches up on what
+            # its owner typed. An agent's question from then is a turn nobody
+            # is waiting for any more.
+            why = (f"it was sent {(_now_ms() - doc['sent']) // 60_000} minutes before this "
+                   f"session read it, and one older than {AGENT_STALE_MS // 60_000} minutes "
+                   "is not run — send it again if it still stands")
+        else:
+            now = time.monotonic()
+            self._agent_times = [t for t in self._agent_times if now - t < 3600]
+            if len(self._agent_times) >= AGENT_PER_HOUR:
+                why = (f"this session takes {AGENT_PER_HOUR} messages from agents in an "
+                       "hour, and it has")
+            else:
+                self._agent_times.append(now)
+        if why:
+            self._reply(mid, "refused", why=why, name=name)
+            self.status(f"a message from agent \"{name}\" was not taken in: {why}", level="warn")
+            return
+        self._last_activity = time.monotonic()
+        index = None
+        if self.active:
+            self.end_assistant()
+            index = self._append({"kind": "user", "text": text, "via": AGENT,
+                                  "from": name, "mid": mid})
+        held = Held({"text": text, "agent": name, "mid": mid}, mid, index)
+        self._agent_open[mid] = held
+        self._reply(mid, "waiting", name=name)
+        self._hold_web(held)
+
+    def _reply(self, mid: str, state: str, text: str = "", why: str = "",
+               name: str = "") -> None:
+        """What the agent that sent `mid` reads back (`read_session_reply`):
+        one document beside the log, rewritten as the message moves — waiting,
+        working, then answered / stopped / cancelled / refused / not_read. It
+        goes out with the writer's next flush, and is kept until it has."""
+        before = self._replies_said.get(mid) or {}
+        said: dict[str, Any] = {"doc": "reply", "mid": mid, "sid": self.sid, "state": state,
+                                "from": name or before.get("from") or "", "at": _now_ms()}
+        if text:
+            said["text"] = text
+        if why:
+            said["why"] = why
+        self._replies_said[mid] = said
+        self._replies[mid] = said
+        self._wake.set()
+
+    def agent_answered(self, mid: str, error: str | None = None) -> None:
+        """The turn an agent's message started is over: its answer goes back.
+
+        The answer is the last thing the session said after it started on the
+        message — and nothing from before, which was said to the owner. A
+        picture the page shows inline is named, not sent. `error` is for a
+        turn that never ran."""
+        held = self._agent_open.pop(mid, None)
+        if held is None:
+            return
+        self.end_assistant()
+        text, failed = "", error
+        start = held.index + 1 if held.index is not None else len(self.events)
+        for event in self.events[start:]:
+            if event.get("kind") == "assistant" and str(event.get("text") or "").strip():
+                text = str(event["text"])
+            elif event.get("kind") == "result" and event.get("error") and not failed:
+                failed = f"the turn ended early ({event['error']})"
+        global _DATA_PICTURE
+        if _DATA_PICTURE is None:
+            _DATA_PICTURE = re.compile(r"!\[([^\]]*)\]\((?:data:|#scivo-)[^)]*\)")
+        text = _DATA_PICTURE.sub(
+            lambda m: f"[image: {m.group(1)}]" if m.group(1) else "[image]", text).strip()
+        if len(text) > AGENT_REPLY:
+            text = text[:AGENT_REPLY] + f"\n\n…[cut: the reply was longer than {AGENT_REPLY} characters]"
+        if failed or not text:
+            self._reply(mid, "stopped", text=text,
+                        why=failed or "the turn ended without the session saying anything")
+        else:
+            self._reply(mid, "answered", text=text)
 
     def delta(self, text: str) -> None:
         if not self.active or not text:
@@ -1831,6 +2031,7 @@ class Control:
         self._head_waiting = self._waiting()
         self._head_queued = self._queued()
         self._head_deaf = self._deaf_since
+        self._head_agents = bool(self.agents_ok)
         await self._call("put_page_data", pub_id=self.link.pub_id, collection="content",
                          doc_id="head", data={
                              "sid": self.sid, "rev": self._rev, "state": state,
@@ -1883,6 +2084,11 @@ class Control:
                              # cancelled, and one typed early in a long turn
                              # is not among the events the page loads.
                              "queued": self._head_queued,
+                             # Whether another agent may write into this chat
+                             # (`/agents on`). The connector reads it before
+                             # it writes: off, or a session too old to say,
+                             # and nothing is sent.
+                             "agents": self._head_agents,
                              # Not None: this session's reads of its inbox
                              # are failing, since then. A reader that sees a
                              # fresh beat beside this must not call the
@@ -1932,8 +2138,17 @@ class Control:
         return BEAT_EVERY if (watched or busy) else BEAT_IDLE
 
     async def _flush(self) -> bool:
-        if not self._dirty and not self._focus_dirty:
+        if not self._dirty and not self._focus_dirty and not self._replies:
             return False
+        for mid, said in list(self._replies.items()):
+            outcome = await self._call("put_page_data", pub_id=self.link.pub_id,
+                                       collection="content", doc_id=f"reply-{mid}", data=said)
+            if outcome.ok:
+                # Only if nothing newer was said about it while this was out.
+                if self._replies.get(mid) is said:
+                    del self._replies[mid]
+            else:
+                self.errors.append(f"reply {mid}: {outcome.error}")
         if self._focus_dirty and self._focus is not None:
             # Before the chunks: the marker is only useful while the edit is
             # happening, and a burst of deltas must not put it behind them.
@@ -2070,7 +2285,7 @@ class Control:
             # A flush that left work behind has not got through either, even
             # though it raised nothing — that is what a refused or timed-out
             # chunk write looks like now that `_call` is bounded.
-            stalls = (stalls + 1) if (failed or self._dirty) else 0
+            stalls = (stalls + 1) if (failed or self._dirty or self._replies) else 0
             if stalls:
                 # Doubling, capped at half a minute. The link being away is
                 # precisely when retrying at full cadence costs the most, and
@@ -2100,6 +2315,8 @@ class Control:
                     or self._waiting() != getattr(self, "_head_waiting", [])
                     # A message began to wait, was taken, or was taken back.
                     or self._queued() != getattr(self, "_head_queued", [])
+                    # Agents were let in, or shut out: the connector reads it.
+                    or bool(self.agents_ok) != self._head_agents
                     # Deaf, or no longer: said when it happens.
                     or self._deaf_since != self._head_deaf
                     or self._lease_due):
@@ -2176,6 +2393,17 @@ class Control:
             await self._take_web_message(str(d.get("text") or ""), d.get("images"),
                                          mid=str(d["id"]))
             acted += 1
+        # What another agent sent through the connector: its own kind of
+        # document under its own `reviewer`, so nothing an agent writes is
+        # ever read by the lines above as something the owner typed.
+        for d in sorted(
+                (d for d in items if isinstance(d, dict) and d.get("doc") == AGENT
+                 and d.get("reviewer") == AGENT and d.get("id") and d.get("sid") == self.sid
+                 and d["id"] not in self._inbox_ids),
+                key=lambda d: (d.get("seq") or 0, str(d["id"]))):
+            self._inbox_ids.add(d["id"])
+            self._take_agent_message(d)
+            acted += 1
         # A message the page took back: the same document, written over with
         # `cancelled` (and a new `seq`, so a read by seq finds it again).
         # After the messages above — a message and its cancel read in one go
@@ -2192,7 +2420,7 @@ class Control:
         # skipped for being another session's, or empty, must not be fetched
         # again for the rest of the session.
         for d in items:
-            if isinstance(d, dict) and d.get("doc") == "inbox":
+            if isinstance(d, dict) and d.get("doc") in ("inbox", AGENT):
                 try:
                     self._inbox_watermark = max(self._inbox_watermark, int(d.get("seq") or 0))
                 except (TypeError, ValueError):

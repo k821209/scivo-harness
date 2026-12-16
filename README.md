@@ -781,6 +781,78 @@ The box these wait in is `WebBox` (`control.py`): the calls of an
 `tests/test_waiting_message.py` covers the session side;
 `tests/browser/queued.spec.mjs` the page, down to a 280 px screen.
 
+## A message from another agent — `/agents`
+
+An agent on the Scivo connector (the Claude app, or any client holding the
+project's key) can write into the chat of a session that is LIVE, and read the
+answer back (user, 2026-12-16: "MCP를 통해서 다른 에이전트가 특정 프로젝트의
+채팅룸에 직접 얘기를 할 수 있도록" — "액티브한 채팅룸에만", and of the ways a
+session could take such a message: "에이전트 말로 표시"). It is off until the
+owner says `/agents on` in the session; `/agents off` ends it, and `/agents`
+alone says which. The switch is kept in `<project>/.scivo/agents.json`, so it
+is this project's on this machine, and a restarted session starts as the last
+one was left. A file that is missing or cannot be read is "off".
+
+This session holds a shell and a key that reaches the account, and the name on
+an agent's message is that agent's own word. So the message is kept apart from
+what the owner typed at every step:
+
+- **Its own document.** The connector writes `responses/agent-<id>`
+  (`doc: "agent"`, `reviewer: "agent"`), never an inbox document. A harness
+  from before this takes no notice of it; this one takes it only for its own
+  `sid`, and only while the switch is on. One written under another
+  `reviewer`, or an inbox document that claims to be an agent's, is not read
+  as one.
+- **Its own turn.** It waits in the same box as the owner's messages and is
+  never joined to them — joined, the owner's words would be answered to the
+  agent and the agent's read with the owner's standing. Two agents' messages
+  are two turns.
+- **Never a command.** The model is handed the message inside a note saying
+  whose it is and that it is not the user's instruction (`repl.agent_frame`).
+  `/update`, `!rm …` and the rest are words in a message, not lines the
+  session runs.
+- **Nothing is pre-approved.** For the length of the turn the approver holds
+  the agent's name: what the owner allowed "always" earlier does not answer
+  for it, the card says the request comes from an agent's message, and
+  "always" on that card is a yes to that one call. A session in a mode that
+  asks for nothing (`acceptEdits`, `auto`, `bypassPermissions`, `dontAsk`) is
+  put in `default` for the turn and put back after; if it cannot be, the turn
+  is not run.
+- **Reads that leave the project are asked about.** `Read`, `Glob` and `Grep`
+  run with no prompt and never reach the approver, so a guard reads them in an
+  agent's turn (`Guardrails.on_guest_read`): a path outside the project (and
+  the directories added with `--add-dir`), or a file named like a credential
+  (`.mcp.json`, `.env`, `*.pem`, `id_ed25519` …), is an ask.
+- **Limits.** 4,000 characters a message, 12 messages an hour a session —
+  each one taken is a model turn on the owner's plan, and two agents answering
+  each other have no end. A message read more than 15 minutes after it was
+  sent (`sent`, the connector's clock) is not run: a session that could not
+  read its inbox catches up on what its owner typed, not on an agent's
+  question from then. A refused message is not counted.
+
+On the page it is a bubble labelled `agent · <name>`, dashed, never `you · …`.
+While it waits it is in the tray over the message box with the same ✕ as a
+typed message, and the header says `connected · open to agents` for as long as
+the switch is on.
+
+What the agent reads back is `content/reply-<id>`, rewritten as the message
+moves: `waiting` → `working` → `answered` (with the session's last message of
+that turn, up to 20,000 characters, an inline picture replaced by its name),
+or `stopped` (the turn ended early or said nothing), `cancelled` (the owner's
+✕), `refused` (with the reason) or `not_read` (the session closed first). A
+message is not handed to the next session: the agent was told `not_read`, and
+sends again if it still wants to.
+
+**What this does not close.** Inside the project a read runs as always, so an
+agent can ask about any file there and be answered — that is what the feature
+is for. A `Grep` or `Glob` over a project directory is not stopped by a
+credential file being in it. The read-only Scivo tools run unasked as in any
+turn; the agent's key already reaches those records. Everything else rests on
+the model reading the note at the top of the message.
+
+`tests/test_agent_message.py` covers the session side, `tests/
+test_guest_reads.py` the read guard, `tests/browser/agent.spec.mjs` the page.
+
 ## Images in the web view
 
 An image pasted or produced in a session is inlined into the transcript as

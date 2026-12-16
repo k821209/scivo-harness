@@ -48,6 +48,7 @@ def _control():
     c._stuck_said = False
     c._focus = None
     c._focus_dirty = False
+    c._replies = {}
     c._wake = asyncio.Event()
     c.sid = "s1"
     c.link = types.SimpleNamespace(pub_id="pub1")

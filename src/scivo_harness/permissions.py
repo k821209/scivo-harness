@@ -163,6 +163,14 @@ class Approvals:
         # cannot be withdrawn when the answer arrives from the page, and would
         # then swallow the next line typed.
         self.remote: Any = None
+        # The name of the agent whose message started the turn now running,
+        # or "" (user, 2026-12-16: another agent may write into a session's
+        # chat, and what it asks for that needs approval is asked of the
+        # owner "as now"). While it is set nothing said earlier answers for
+        # the owner — not `a`, not `/permissions always` — and nothing said
+        # in the turn is remembered after it: a yes given to one's own work
+        # was not given to a stranger's request.
+        self.guest: str = ""
         # One question at a time. A model that emits five update_section calls
         # in one turn gets five permission requests at once; answered
         # concurrently they were five prompts on screen and five threads
@@ -200,6 +208,8 @@ class Approvals:
 
     def _remembered(self, tool_name: str, payload: dict[str, Any]) -> bool:
         """Has the person already said yes to calls like this one?"""
+        if self.guest:
+            return False
         if tool_name in SHELL_TOOLS:
             if self.read_only:
                 return False
@@ -338,6 +348,9 @@ class Approvals:
             remembers = "`a` remembers: " + ", ".join(f"`{rule} …`" for rule in (new_rules or rules))
         else:
             remembers = ""
+        if self.guest:
+            remembers = (f'asked for a message from agent "{self.guest}", not for something '
+                         "you typed — `a` allows this one only")
         ui.clear_activity()
         print()
         print(ui.yellow(f"  permission  {describe(tool_name, payload)}"))
@@ -376,7 +389,10 @@ class Approvals:
         if answer in {"a", "always"}:
             # For a tool that reaches outside this machine "always" is not
             # remembered, but it is still a yes to this call — never a no.
-            if shell:
+            if self.guest:
+                print(ui.dim("              allowed this once — nothing is remembered "
+                             "from an agent's turn"))
+            elif shell:
                 if not self.read_only and unreadable is None and rules:
                     self.shell_rules.update(rules)
                     print(ui.dim("              always allowed this session: "

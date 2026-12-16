@@ -34,6 +34,7 @@ def _control(**over):
     c._lock = asyncio.Lock()
     c._last_flush = None
     c._stuck_said = False
+    c._replies = {}
     c._wake = asyncio.Event()
     c.sid = "s1"
     c.link = types.SimpleNamespace(pub_id="pub1")
