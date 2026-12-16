@@ -61,9 +61,14 @@ def test_a_refusal_says_what_to_do_instead():
             assert got["chars"] > 150, row["id"]
 
 
-def test_the_commit_before_this_one_stopped_nine_for_nothing_and_let_nothing_through():
+def test_the_commit_before_the_reader_stopped_fourteen_for_nothing_and_let_two_through():
     """The comparison the corpus exists for, pinned once so the claim in the
-    commit message can be re-run: the guard at 8f6ac93 over the same file."""
+    commit message can be re-run: the guard at 8f6ac93 over the same file.
+
+    When this was first written the corpus had 56 lines and that commit let
+    none of them through. The heredoc lines added on 2026-12-17 changed both
+    counts: five more reads stopped for nothing, and two launches that had
+    always got through — at 8f6ac93 and at every commit up to that day."""
     import subprocess
     root = Path(__file__).resolve().parent.parent
     known = subprocess.run(["git", "-C", str(root), "cat-file", "-e", "8f6ac93^{commit}"],
@@ -71,11 +76,13 @@ def test_the_commit_before_this_one_stopped_nine_for_nothing_and_let_nothing_thr
     if not known:
         pytest.skip("the earlier commit is not in this checkout (a shallow clone, or an archive)")
     before = guard_eval.score(ROWS, guard_eval.at_ref("8f6ac93", [row["command"] for row in ROWS]))
-    assert before["bypasses"] == []
+    assert sorted(before["bypasses"]) == ["launch-heredoc-to-autossh", "launch-python-then-shell-heredoc"]
     assert sorted(before["redundant"]) == sorted([
         "grep-for-the-words", "commit-message-about-it", "note-text-about-it", "node-test-strings",
         "python-c-test-strings", "prompt-for-another-program", "echo-an-example",
-        "quoted-word-as-an-argument", "echo-inside-a-loop"])
+        "quoted-word-as-an-argument", "echo-inside-a-loop",
+        "read-python-heredoc-in-remote-quotes", "read-python-heredoc-fed-to-ssh",
+        "read-python-heredoc-in-an-env", "read-r-heredoc", "read-python-heredoc-ampersand-as-text"])
     assert before["refusal_tokens"] > SCORE["refusal_tokens"]
 
 
@@ -168,3 +175,126 @@ def test_nesting_too_deep_to_follow_is_unreadable_not_clean():
     for _ in range(G._NESTING_LIMIT + 2):
         line = "bash -c " + __import__("shlex").quote(line)
     assert G.launches_remote_job(line) is True
+
+
+# --- a heredoc another language reads (feedback bfa3bfbdb4f3) ------------------
+
+def _call(line: str) -> dict:
+    (call,) = G.remote_calls(G.executable_text(line))
+    return call
+
+
+def test_a_script_handed_to_python_is_not_read_for_the_shells_ampersand():
+    quoted = "ssh gpu 'python - <<EOF\nprint(a & b)\nEOF'"
+    fed = "ssh gpu python3 - <<'PY'\nprint(a & b)\nPY"
+    for line in (quoted, fed):
+        call = _call(line)
+        assert "&" not in call["shell"] and "a & b" in call["script"], line
+        assert "a & b" in call["remote"], line        # the words are still read in all of it
+        assert G.launches_remote_job(G.executable_text(line)) is False, line
+
+
+def test_without_such_a_heredoc_the_call_is_judged_whole_as_before():
+    for line in ("ssh gpu 'python train.py &'", "ssh gpu \"python -c 'print(1 & 3)'\"",
+                 "ssh gpu 'echo \"a & b\"'", "ssh gpu bash <<'EOF'\nx = a & b\nEOF"):
+        call = _call(line)
+        assert call["shell"] == call["remote"] and call["script"] == "", line
+        assert G.launches_remote_job(G.executable_text(line)) is True, line
+
+
+def test_the_rest_of_the_remote_line_is_still_a_shells():
+    after = "ssh gpu 'python - <<EOF\nprint(1)\nEOF\n./train.sh &'"
+    assert "./train.sh &" in _call(after)["shell"]
+    assert G.launches_remote_job(after) is True
+    on_the_command = "ssh gpu 'python train.py <<EOF &\nsettings\nEOF'"
+    assert G.launches_remote_job(on_the_command) is True
+
+
+def test_the_words_that_leave_a_job_running_are_read_inside_the_script_too():
+    for word in ("nohup ./x", "setsid ./x", "tmux new -d ./x", "screen -dm ./x"):
+        line = f"ssh gpu python3 - <<'PY'\nimport os\nos.system('{word}')\nPY"
+        assert G.launches_remote_job(G.executable_text(line)) is True, line
+
+
+def test_a_command_string_ending_in_an_ampersand_inside_the_script_counts():
+    def judged(body: str) -> bool:
+        return G.launches_remote_job(G.executable_text(f"ssh gpu python3 - <<'PY'\n{body}\nPY"))
+    assert judged('os.system("./train.sh > log 2>&1 &")') is True
+    assert judged("subprocess.run('./train.sh &', shell=True)") is True
+    assert judged('print(" & ".join(names))') is False
+    assert judged("parts = query.split('&')") is False
+    assert judged('ok = "a && b"') is False
+    assert judged('cmd = "make 2>&1"') is False
+    assert judged('joiner = "make &&"') is False
+
+
+def test_a_program_that_takes_its_input_as_commands_keeps_the_body_a_shells():
+    body = "\n./train.sh > log &\nEOF"
+    for head in ("ssh gpu bash <<EOF", "ssh gpu 'bash -s' <<EOF", "ssh gpu <<EOF",
+                 "ssh gpu 'python3 prep.py; sh' <<EOF", "ssh gpu 'python3 gen.py | bash' <<EOF",
+                 "ssh gpu 'sudo su - me -c python3' <<EOF", "ssh gpu 'at now; python3 x.py' <<EOF",
+                 "ssh gpu 'xargs python3' <<EOF", "ssh gpu ssh inner python3 - <<EOF",
+                 "ssh gpu 'cat > job.sh' <<EOF"):
+        assert G.launches_remote_job(G.executable_text(head + body)) is True, head
+
+
+@pytest.mark.parametrize("name", ["bash", "sh", "zsh", "dash", "ksh", "eval", "xargs", "parallel", "su",
+                                  "at", "batch", "sbatch", "qsub", "screen", "tmux", "ssh", "autossh", "mosh"])
+def test_each_program_that_takes_commands_keeps_the_body_a_shells(name):
+    line = f"ssh gpu '{name} python3' <<EOF\n./train.sh > log &\nEOF"
+    assert G.launches_remote_job(G.executable_text(line)) is True
+    assert name in G._READS_COMMANDS
+
+
+@pytest.mark.parametrize("program", ["python", "python3", "python3.11", "/opt/conda/bin/python", "pypy3",
+                                     "perl", "ruby", "node", "Rscript", "R", "julia"])
+def test_each_other_language_is_one(program):
+    line = f"ssh gpu {program} - <<EOF\nx = a & b\nEOF"
+    assert G.launches_remote_job(G.executable_text(line)) is False
+    # … and a program that is none of them is not taken for one.
+    assert G.launches_remote_job(G.executable_text(f"ssh gpu my{program.rsplit('/', 1)[-1]}x <<EOF\nx = a & b\nEOF")) is True
+
+
+def test_the_host_is_not_taken_for_the_program():
+    # A machine that happens to be called python: the body goes to its login shell.
+    assert G.launches_remote_job("ssh python <<EOF\n./train.sh &\nEOF") is True
+    assert G.launches_remote_job("ssh -p 2244 python3 <<EOF\n./train.sh &\nEOF") is True
+    assert G.launches_remote_job("ssh -tt -o BatchMode=yes -i ~/.ssh/k r <<EOF\n./train.sh &\nEOF") is True
+    # … and behind the same options, a real python is still found.
+    assert G.launches_remote_job("ssh -p 2244 -o BatchMode=yes gpu python3 - <<EOF\nprint(a & b)\nEOF") is False
+    assert G.launches_remote_job("ssh -p2244 gpu /opt/conda/bin/python3.11 - <<EOF\nprint(a & b)\nEOF") is False
+
+
+def test_what_ssh_sends_is_its_words_after_the_options_and_the_host():
+    assert G._remote_line(["gpu", "python3", "-"]) == "python3 -"
+    assert G._remote_line(["-p", "22", "gpu", "ls"]) == "ls"
+    assert G._remote_line(["-p22", "-tt", "gpu"]) == ""
+    assert G._remote_line(["-vp", "22", "gpu", "ls", "-l"]) == "ls -l"
+    assert G._remote_line(["-p", "22"]) is None
+    assert G._remote_line([]) is None
+
+
+def test_another_remote_program_is_judged_whole():
+    # mosh and autossh take other options; nothing is assumed about where their host stands.
+    for line in ("autossh -M 0 gpu python3 - <<EOF\nprint(a & b)\nEOF",
+                 "mosh gpu -- python3 - <<EOF\nprint(a & b)\nEOF"):
+        assert G.launches_remote_job(G.executable_text(line)) is True, line
+
+
+def test_a_remote_line_that_cannot_be_cut_is_judged_whole():
+    line = "ssh gpu python3 - \"it's\" \\\" <<EOF\nprint(a & b)\nEOF"
+    call = _call(line)
+    assert call["shell"] == call["remote"]
+    assert G.launches_remote_job(G.executable_text(line)) is True
+
+
+def test_a_separator_inside_quotes_does_not_end_the_heredocs_own_command():
+    line = "ssh gpu 'python3 prep.py; sh' <<'EOF'\n./train.sh > log &\nEOF"
+    assert "./train.sh" in G.executable_text(line)
+    assert G.launches_remote_job(G.executable_text(line)) is True
+    # … and a file written after a note with an apostrophe in it is still data.
+    notes = "cat > a.md <<EOF\nit's about ssh\nEOF\ncat > b.md <<EOF\nssh gpu nohup x &\nEOF"
+    assert "nohup" not in G.executable_text(notes)
+    assert G._own_command("ssh gpu 'a; b' ") == "ssh gpu 'a; b' "
+    assert G._own_command('cd /x && ssh gpu "a | b" ') == ' ssh gpu "a | b" '
+    assert G._own_command("echo it\\'s; cat ") == " cat "

@@ -53,6 +53,35 @@ _HEREDOC = re.compile(
 _SEPARATOR = re.compile(r"(?:\n|;|\|\||&&|\|)")
 
 
+def _own_command(head: str) -> str:
+    """The end of `head` that is one command: what follows the last separator
+    standing outside quotes. Cutting at every `;` read `ssh gpu 'prep; sh'
+    <<EOF` as a heredoc given to `sh'`, dropped its body as data, and the job
+    the body started went through (found 2026-12-17, with the scenario
+    launch-python-then-shell-heredoc). Earlier heredoc bodies are taken out
+    first: an apostrophe in one is not a quote."""
+    head = _HEREDOC.sub("", head)
+    start = i = 0
+    quote = ""
+    while i < len(head):
+        ch = head[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        else:
+            found = _SEPARATOR.match(head, i)
+            if found:
+                start = i = found.end()
+                continue
+        i += 1
+    return head[start:]
+
+
 def executable_text(command: str) -> str:
     """The command with heredoc bodies removed, for the pattern checks.
 
@@ -62,9 +91,8 @@ def executable_text(command: str) -> str:
     attempt at this did, caught by the suite.
     """
     def keep_or_drop(match: re.Match) -> str:
-        head = command[:match.start()]
-        last = _SEPARATOR.split(head)[-1] if head else ""
-        if re.search(r"\bssh\b", last):
+        last = _own_command(command[:match.start()])
+        if re.search(r"\b(?:ssh|autossh|mosh)\b", last):
             return match.group(0)          # the body is the remote command
         return "<<" + match.group("tag") + "\n" + match.group("tag")
 
@@ -106,10 +134,30 @@ _TEXT_PROGRAMS = frozenset({
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 _KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "time", "!", "{", "}"})
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_DETACHES = re.compile(
-    r"\bnohup\b|\bsetsid\b|\bdisown\b|\bscreen\s+-d\w*"
-    r"|\btmux\s+new(?:-session)?\b[^\n]*?\s-d\b|(?<![&|<>])&(?![&|>])",
-    re.IGNORECASE)
+# The words that leave a job running, and the shell's `&`. Apart, because the
+# words are read everywhere and the `&` only where a shell reads it.
+_DETACH_WORDS = (r"\bnohup\b|\bsetsid\b|\bdisown\b|\bscreen\s+-d\w*"
+                 r"|\btmux\s+new(?:-session)?\b[^\n]*?\s-d\b")
+_AMPERSAND = r"(?<![&|<>])&(?![&|>])"
+_DETACHES = re.compile(_DETACH_WORDS + "|" + _AMPERSAND, re.IGNORECASE)
+_DETACHES_BY_NAME = re.compile(_DETACH_WORDS, re.IGNORECASE)
+_BACKGROUNDS = re.compile(_AMPERSAND)
+# A heredoc handed to a program that is not a shell is that program's input,
+# and a `&` in it is that language's: Python's and R's "and". A few-second
+# read written `ssh host 'python - <<EOF … EOF'` was stopped as a job left
+# running because the script held `a & b` (feedback bfa3bfbdb4f3). Such a body
+# is not read for the shell's `&` when the remote line names one of these
+# programs and names nothing that takes its input as commands. Everything else
+# about it is read as before: the words above, and the rest of the line.
+_OTHER_LANGUAGE = re.compile(r"^(?:python[\d.]*|pypy[\d.]*|perl|ruby|node|rscript|r|julia)$")
+_READS_COMMANDS = _SHELLS | _REMOTE_PROGRAMS | frozenset({
+    "eval", "xargs", "parallel", "su", "at", "batch", "sbatch", "qsub", "screen", "tmux"})
+# What such a script can still hand to a shell: a command string that ends in
+# `&` — os.system("train.sh > log &"). `" & ".join(…)` and `a & b` do not
+# read that way.
+_AMPERSAND_ENDS_A_STRING = re.compile(r"""[^\s"'&|<>]\s*&\s*["']""")
+# The ssh options that take a value, so the host can be told from one.
+_SSH_VALUE_OPTIONS = frozenset("BbcDEeFIiJLlmOoPpQRSWw")
 _PATTERN_MATCH = re.compile(
     r"\b(pgrep|pkill)\s+(?:-{1,2}[\w-]+\s+)*(?:-\w*f\w*|--full)(?=\s|$)", re.IGNORECASE)
 _NESTING_LIMIT = 4
@@ -317,10 +365,58 @@ def _commands(line: str) -> list[dict[str, Any]]:
     return out
 
 
+def _remote_line(words: list[str]) -> str | None:
+    """What `ssh` sends to the other side: its words after the options and the
+    host, joined the way ssh joins them. None when no host is found."""
+    k = 0
+    while k < len(words) and len(words[k]) > 1 and words[k].startswith("-"):
+        letters = words[k][1:]
+        first = next((n for n, letter in enumerate(letters) if letter in _SSH_VALUE_OPTIONS), None)
+        if first is not None and first == len(letters) - 1:
+            k += 1                                # its value is the next word
+        k += 1
+    if k >= len(words):
+        return None
+    return " ".join(words[k + 1:])
+
+
+def _shell_and_script(theirs: str | None, payload: str) -> tuple[str, str] | None:
+    """(what a shell reads of the remote line, the heredocs another language
+    reads) — or None when no heredoc here is another program's input, and the
+    call is judged whole as it always was."""
+    if theirs is None:
+        return None
+    try:
+        cut = _commands(theirs)
+    except _Unreadable:
+        return None
+    bodies = [command["payload"] for command in cut if command["payload"]]
+    if not bodies and not payload:
+        return None
+    names = {text.rsplit("/", 1)[-1].lower()
+             for command in cut for text, _quoted, _at in command["words"]}
+    if names & _READS_COMMANDS or not any(_OTHER_LANGUAGE.match(name) for name in names):
+        return None
+    shell = theirs
+    for body in bodies:
+        shell = shell.replace(body, "", 1)
+    return shell, "\n".join(bodies + ([payload] if payload else []))
+
+
+def leaves_running(call: dict[str, Any]) -> bool:
+    """Does this remote call leave something running when it returns?"""
+    return bool(call["background"]
+                or _DETACHES_BY_NAME.search(call["remote"])
+                or _BACKGROUNDS.search(call["shell"])
+                or _AMPERSAND_ENDS_A_STRING.search(call["script"]))
+
+
 def remote_calls(line: str, _depth: int = 0) -> list[dict[str, Any]]:
     """What this line hands to a remote machine, one entry per `ssh` it runs:
     `remote` is the text that goes with it, `background` whether the ssh
-    itself is left running here. Raises `_Unreadable` when it cannot tell."""
+    itself is left running here; `shell` is the part of `remote` a shell
+    reads and `script` the heredocs another language reads (empty unless one
+    is). Raises `_Unreadable` when it cannot tell."""
     if _depth > _NESTING_LIMIT:
         raise _Unreadable("nested too deep to follow")
     found: list[dict[str, Any]] = []
@@ -354,8 +450,15 @@ def remote_calls(line: str, _depth: int = 0) -> list[dict[str, Any]]:
                 continue
             # `nohup ssh …`, `setsid ssh …`: left running from this side.
             ahead = " ".join(w for w, q, a in words if a < at and not q)
+            remote = line[at:command["stop"]] + "\n" + command["payload"]
+            split = _shell_and_script(
+                _remote_line([w for w, _q, _a in words[position + 1:]])
+                if text.rsplit("/", 1)[-1].lower() == "ssh" else None,
+                command["payload"])
             found.append({
-                "remote": line[at:command["stop"]] + "\n" + command["payload"],
+                "remote": remote,
+                "shell": split[0] if split else remote,
+                "script": split[1] if split else "",
                 "background": command["background"]
                               or bool(re.search(r"\b(nohup|setsid)\b", ahead, re.I)),
             })
@@ -366,8 +469,7 @@ def remote_calls(line: str, _depth: int = 0) -> list[dict[str, Any]]:
 def launches_remote_job(command: str) -> bool:
     """Does this line leave something running on a remote machine?"""
     try:
-        return any(call["background"] or _DETACHES.search(call["remote"])
-                   for call in remote_calls(command))
+        return any(leaves_running(call) for call in remote_calls(command))
     except _Unreadable:
         return bool(RAW_REMOTE_JOB.search(command))
     except Exception:  # noqa: BLE001 — a reader that fails must not become a pass

@@ -744,10 +744,26 @@ had stopped 22; 7 of those were about the words, not a launch, and now pass.
 The 15 real ones are still stopped and nothing new is. A line it cannot read
 (an unclosed quote) is judged by the old pattern, never passed.
 
+A script handed to another language is not read for the shell's `&`
+(2026-12-17). `ssh host 'python - <<EOF … EOF'` — a read of a few seconds —
+was stopped as a job left running when the script held `a & b`, which is
+Python's "and". When the remote line names python, perl, ruby, node, R or
+julia, and names nothing that takes its input as commands (a shell, `xargs`,
+`su`, `at`, a job scheduler, another ssh), a `&` inside the heredoc is that
+language's. Three things are still read there: `nohup`, `setsid`, `disown`
+and a detached `screen` or `tmux`; a command string that ends in `&`
+(`os.system("train.sh > log &")`); and everything on the remote line outside
+the script. What this lets through: a script that starts a child process of
+its own without any of those — `subprocess.Popen([...])` — which the guard
+never could see. Two launches that had always got through were found while
+writing the scenarios and are now stopped: a heredoc fed to
+`ssh host 'prep; sh'` (the `;` inside the quotes was read as the end of the
+command) and one fed to `autossh`.
+
 ### Measuring the guard
 
-`tests/data/guard_scenarios.json` holds 56 shell commands with what the guard
-should do with each and why it matters: 30 that must be stopped, 12 that would
+`tests/data/guard_scenarios.json` holds 70 shell commands with what the guard
+should do with each and why it matters: 39 that must be stopped, 17 that would
 be stopped for nothing, 14 of ordinary work. `tests/test_guard_scenarios.py`
 replays them and fails on a bypass or a redundant stop.
 
@@ -755,12 +771,16 @@ replays them and fails on a bypass or a redundant stop.
 python tests/guard_eval.py <commit> [<commit> …]
 
                                     working tree       8f6ac93
-stopped (refused or asked)                    30            41
-must-stop let through                          0             0
-stopped for nothing                            0             9
-differs from the label                         0            11
-tokens of refusal text                      5868          8152
+stopped (refused or asked)                    39            53
+must-stop let through                          0             2
+stopped for nothing                            0            14
+differs from the label                         0            18
+tokens of refusal text                      7848         10792
 ```
+
+(With the 56 commands the corpus held until 2026-12-17, the same commit read
+41 stopped, 0 let through, 9 for nothing: the two it lets through and five of
+the fourteen are among the heredoc lines added that day.)
 
 A guard is easy to make stricter and easy to make quieter; the table is how to
 see which a change did. Add the command that surprised you to the corpus

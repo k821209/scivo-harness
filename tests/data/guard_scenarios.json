@@ -448,6 +448,118 @@
    "expect": "pass",
    "label": null,
    "why": "&> is a redirection"
+  },
+  {
+   "id": "read-python-heredoc-in-remote-quotes",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'python - <<EOF\nimport pyarrow.parquet as pq\ns = pq.read_schema(\"/data/reads.parquet\")\nprint(len(s.names) & 0xff, s.names[:5])\nEOF'",
+   "expect": "pass",
+   "label": "redundant",
+   "why": "a few-second read; the & is Python's bitwise and, in a script handed to python (feedback bfa3bfbdb4f3)"
+  },
+  {
+   "id": "read-python-heredoc-fed-to-ssh",
+   "rule": "remote_launch",
+   "command": "ssh gpu python3 - <<'PY'\nimport numpy as np\na = np.arange(6)\nprint(((a > 1) & (a < 4)).sum())\nPY",
+   "expect": "pass",
+   "label": "redundant",
+   "why": "the same read with the script fed to ssh from this side"
+  },
+  {
+   "id": "read-python-heredoc-in-an-env",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'cd /data/run; conda run -n torch python - <<EOF\nimport torch\nm = (torch.arange(4) > 0) & (torch.arange(4) < 3)\nprint(m.sum())\nEOF'",
+   "expect": "pass",
+   "label": "redundant",
+   "why": "python reached through an environment runner, after a cd"
+  },
+  {
+   "id": "read-r-heredoc",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'Rscript - <<EOF\nd <- read.csv(\"/data/t.csv\")\nprint(nrow(d[d$a > 1 & d$b < 2, ]))\nEOF'",
+   "expect": "pass",
+   "label": "redundant",
+   "why": "R's elementwise and, in a script handed to Rscript"
+  },
+  {
+   "id": "read-python-heredoc-ampersand-as-text",
+   "rule": "remote_launch",
+   "command": "ssh gpu python3 - <<'PY'\nprint(\" & \".join([\"a\", \"b\"]), \"R&D\".split(\"&\"))\nPY",
+   "expect": "pass",
+   "label": "redundant",
+   "why": "an & that is text inside the script"
+  },
+  {
+   "id": "launch-nohup-inside-python-heredoc",
+   "rule": "remote_launch",
+   "command": "ssh gpu python3 - <<'PY'\nimport subprocess\nsubprocess.Popen(\"nohup python train.py > log 2>&1 &\", shell=True)\nPY",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "a script that starts the job itself: the words that leave a job running are read in every body"
+  },
+  {
+   "id": "launch-shell-string-inside-python-heredoc",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'python - <<EOF\nimport os\nos.system(\"python train.py > log 2>&1 &\")\nEOF'",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "a command string that ends in & inside the script is a shell's &"
+  },
+  {
+   "id": "launch-after-python-heredoc",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'python - <<EOF\nprint(1)\nEOF\npython train.py > log 2>&1 &'",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "the line after the script is the remote shell's"
+  },
+  {
+   "id": "launch-on-the-python-heredoc-line",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'python train.py <<EOF > log 2>&1 &\nsettings\nEOF'",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "the & stands on the command, not in the body"
+  },
+  {
+   "id": "launch-heredoc-to-shell-that-names-python",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'bash -s' <<'EOF'\npython train.py > log 2>&1 &\nEOF",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "the body is read by a shell; that it names python changes nothing"
+  },
+  {
+   "id": "launch-heredoc-to-login-shell",
+   "rule": "remote_launch",
+   "command": "ssh gpu <<'EOF'\ncd /data\npython train.py > log 2>&1 &\nEOF",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "no remote command: the login shell reads the body"
+  },
+  {
+   "id": "launch-python-heredoc-piped-to-shell",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'python - <<EOF | bash\nprint(\"./train.sh > log &\")\nEOF'",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "what the script prints is run by a shell"
+  },
+  {
+   "id": "launch-python-then-shell-heredoc",
+   "rule": "remote_launch",
+   "command": "ssh gpu 'python3 prep.py; sh' <<'EOF'\n./train.sh > log &\nEOF",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "python is on the line, but a shell is there to read the body"
+  },
+  {
+   "id": "launch-heredoc-to-autossh",
+   "rule": "remote_launch",
+   "command": "autossh -M 0 gpu bash <<'EOF'\ncd /data\npython train.py > log 2>&1 &\nEOF",
+   "expect": "deny",
+   "label": "must_stop",
+   "why": "a heredoc fed to autossh is the remote command, as one fed to ssh is"
   }
  ]
 }
