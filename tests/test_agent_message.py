@@ -296,6 +296,51 @@ def test_the_reply_is_the_last_thing_the_session_said_in_that_turn():
     assert said["from"] == "talon" and said["sid"] == "s1"
 
 
+def test_a_line_the_harness_prints_after_the_answer_is_not_the_answer():
+    """Reported 2026-12-16 (feedback f53a86a70def): the reply was the one line
+    "context 70%  (210,555 of 300,000 tokens)", which the session prints once
+    the turn is over, and the answer above it never went back."""
+    c = make()
+    intake(c, agent("a1", "how far?"))
+    c.messages.get_nowait()
+    c.delta("Epoch 3 of 10.\n\nLoss is still falling."); c.result(2, 0.0, 0.0)
+    c.note("```\ncontext 70%  (210,555 of 300,000 tokens)\n```")
+    c.agent_answered("a1")
+    said = reply(c, "a1")
+    assert (said["state"], said["text"]) == ("answered", "Epoch 3 of 10.\n\nLoss is still falling.")
+
+
+def test_a_line_the_harness_prints_is_not_an_answer_when_the_session_said_nothing():
+    """The lines printed around an agent's turn ("permissions: default for
+    this turn …") are the harness's, and a turn in which the model said
+    nothing has not answered."""
+    c = make()
+    intake(c, agent("a1", "how far?"))
+    c.messages.get_nowait()
+    c.note("```\npermissions: default for this turn\n```")
+    c.result(1, 0.0, 0.0)
+    c.note("```\ncontext 70%  (210,555 of 300,000 tokens)\n```")
+    c.agent_answered("a1")
+    said = reply(c, "a1")
+    assert said["state"] == "stopped" and not said.get("text")
+    assert "without the session saying anything" in said["why"]
+
+
+def test_a_line_the_harness_prints_is_still_shown_on_the_page():
+    c = make()
+    c.note("```\ncontext 70%  (210,555 of 300,000 tokens)\n```")
+    (event,) = [e for e in c.events if e["kind"] == "assistant"]
+    assert "context 70%" in event["text"] and event["done"] is True
+
+
+def test_what_the_model_says_is_not_marked_as_the_harnesss_own_line():
+    c = make()
+    c.delta("Epoch 3."); c.end_assistant()
+    c.note("```\n/status output\n```")
+    model, own = [e for e in c.events if e["kind"] == "assistant"]
+    assert not C.is_own_line(model) and C.is_own_line(own)
+
+
 def test_nothing_said_before_the_message_goes_back():
     c = make()
     c.delta("the owner's own business"); c.end_assistant()
@@ -591,6 +636,69 @@ def test_the_guest_mark_comes_off_when_the_turn_raises():
         asyncio.run(t._agent_turn())
     assert t.approver.guest == "" and t.modes == ["default", "acceptEdits"]
     assert t.answered == [("a1", None)]
+
+
+class RealPage(Turns):
+    """An agent's turn with the real page behind it and the real printing:
+    the two halves the tests above hold apart with a stand-in each — which is
+    how a reply that was the context line passed every one of them."""
+
+    def __init__(self, usage=None, says="Epoch 3 of 10.", **kw):
+        super().__init__(**kw)
+        self.control = make()
+        intake(self.control, agent("a1", "how far?"))
+        self.control.messages.get_nowait()
+        self._agent_now = {"text": "how far?", "agent": "talon", "mid": "a1"}
+        self.says = says
+        self._say = R.Repl._say.__get__(self)
+        self._context = R.Repl._context.__get__(self)
+        self._mark_output = lambda: None
+
+        async def get_context_usage():
+            if usage is None:
+                raise RuntimeError("not available")
+            return usage
+        self.client.get_context_usage = get_context_usage
+
+    async def _guarded_turn(self, line):
+        """A typed turn as `_turn` ends it: the answer, the result, then how
+        full the context is."""
+        if self.says:
+            self.control.delta(self.says)
+        self.control.result(1, 0.0, 0.0)
+        await self._context(self.client, brief=True)
+        return True
+
+
+USAGE = {"totalTokens": 210_555, "maxTokens": 300_000, "percentage": 70}
+
+
+def test_the_context_line_after_an_agents_turn_is_not_what_goes_back(capsys):
+    t = RealPage(usage=USAGE)
+    asyncio.run(t._agent_turn())
+    assert "context 70%" in capsys.readouterr().out          # it was printed
+    assert any("context 70%" in str(e.get("text")) for e in t.control.events)   # and shown
+    said = reply(t.control, "a1")
+    assert (said["state"], said["text"]) == ("answered", "Epoch 3 of 10.")
+
+
+@pytest.mark.parametrize("mode", ["default", "bypassPermissions"])
+def test_no_line_printed_around_an_agents_turn_goes_back_as_its_answer(mode, capsys):
+    """In a session that asks for nothing the turn opens with "permissions:
+    default for this turn …" and may close with the context line. A model
+    that said nothing between them has not answered."""
+    t = RealPage(usage=USAGE, says="", mode=mode)
+    asyncio.run(t._agent_turn())
+    said = reply(t.control, "a1")
+    assert said["state"] == "stopped" and not said.get("text")
+
+
+def test_not_asking_the_line_that_says_so_is_not_the_answer(capsys):
+    t = RealPage(usage=None)
+    t.control.agents_ask = False
+    asyncio.run(t._agent_turn())
+    assert "noask" in capsys.readouterr().out
+    assert reply(t.control, "a1")["text"] == "Epoch 3 of 10."
 
 
 # ── approvals in an agent's turn ────────────────────────────────────────────

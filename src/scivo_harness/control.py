@@ -72,6 +72,9 @@ AGENT_PER_HOUR = 12        # messages taken in an hour; each one is a model turn
 AGENT_STALE_MS = 15 * 60 * 1000    # older than this when it is read: not run
 AGENT_REPLY = 20_000       # characters of the session's answer that go back
 AGENTS_FILE = Path(".scivo") / "agents.json"
+# On an event the page draws as the model's words and the model did not say:
+# a line the harness printed (`Control.note`). Read by `is_own_line`.
+OWN_LINE = "harness"
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
 # A video is not shrunk into the conversation's document the way a picture is
@@ -645,6 +648,12 @@ def _is_ms(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
+def is_own_line(event: Any) -> bool:
+    """An event that is the harness's own line and not something the session
+    (the model) said — the context line, a local command's output."""
+    return isinstance(event, dict) and event.get(OWN_LINE) is True
+
+
 def is_agents(item: Any) -> bool:
     """A message in the box that an agent sent, as against one the owner typed."""
     return isinstance(item, dict) and bool(item.get("agent"))
@@ -1081,10 +1090,17 @@ class Control:
         self._wake.set()
 
     def note(self, markdown: str) -> None:
-        """Output of a local command, shown on the page as rendered markdown."""
+        """A line of the harness's own, shown on the page as rendered markdown:
+        the output of a local command, the context line after a turn, what a
+        setting was changed to.
+
+        It is drawn as the model's words are (`kind: assistant`) and marked as
+        not being them (`OWN_LINE`), because one reader has to tell the two
+        apart: `agent_answered` sends an agent the last thing the SESSION said,
+        and the context line is printed after it."""
         if self.active:
             self.end_assistant()
-            self._append({"kind": "assistant", "text": markdown, "done": True})
+            self._append({"kind": "assistant", "text": markdown, "done": True, OWN_LINE: True})
 
     async def stop(self) -> None:
         if not self.active:
@@ -1742,9 +1758,12 @@ class Control:
         """The turn an agent's message started is over: its answer goes back.
 
         The answer is the last thing the session said after it started on the
-        message — and nothing from before, which was said to the owner. A
-        picture the page shows inline is named, not sent. `error` is for a
-        turn that never ran."""
+        message — and nothing from before, which was said to the owner. What
+        the harness printed around the turn is not something the session said
+        (`is_own_line`): "context 70%  (210,555 of 300,000 tokens)" comes
+        after every answer, and went back in place of two of them (feedback
+        f53a86a70def, 2026-12-16). A picture the page shows inline is named,
+        not sent. `error` is for a turn that never ran."""
         held = self._agent_open.pop(mid, None)
         if held is None:
             return
@@ -1752,7 +1771,8 @@ class Control:
         text, failed = "", error
         start = held.index + 1 if held.index is not None else len(self.events)
         for event in self.events[start:]:
-            if event.get("kind") == "assistant" and str(event.get("text") or "").strip():
+            if (event.get("kind") == "assistant" and not is_own_line(event)
+                    and str(event.get("text") or "").strip()):
                 text = str(event["text"])
             elif event.get("kind") == "result" and event.get("error") and not failed:
                 failed = f"the turn ended early ({event['error']})"
