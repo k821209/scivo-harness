@@ -71,6 +71,10 @@ AGENT_NAME = 40            # … and in the name it gives, which is its own word
 AGENT_PER_HOUR = 12        # messages taken in an hour; each one is a model turn
 AGENT_STALE_MS = 15 * 60 * 1000    # older than this when it is read: not run
 AGENT_REPLY = 20_000       # characters of the session's answer that go back
+# What a tool's name looks like, for the one place a name leaves the log: the
+# head says which tool a waiting approval is about. Anything else that reached
+# that argument is left off the head, not copied to it.
+TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,160}")
 AGENTS_FILE = Path(".scivo") / "agents.json"
 # On an event the page draws as the model's words and the model did not say:
 # a line the harness printed (`Control.note`). Read by `is_own_line`.
@@ -936,6 +940,13 @@ class Control:
     _replies_said: dict = field(default_factory=dict)
     _head_agents: bool | None = None
     _head_agents_ask: bool | None = None
+    # How full the model's context was when the session last measured it —
+    # `{percent, tokens, limit, at}`, set by the REPL at the end of a turn —
+    # or None for a session that has measured nothing yet. On the head for an
+    # agent on the connector, which reads nothing else of a session and wants
+    # to know before it sends a long message (feedback 957c377c3685).
+    context: dict | None = None
+    _head_context: dict | None = None
     # The highest `seq` already taken in. Sent with every poll so the server
     # returns the documents it rewrites in place plus only NEW messages: this
     # poll used to fetch every message of the session, twice a second, to
@@ -2105,6 +2116,7 @@ class Control:
         self._head_deaf = self._deaf_since
         self._head_agents = bool(self.agents_ok)
         self._head_agents_ask = not self.agents_unasked
+        self._head_context = dict(self.context) if isinstance(self.context, dict) else None
         await self._call("put_page_data", pub_id=self.link.pub_id, collection="content",
                          doc_id="head", data={
                              "sid": self.sid, "rev": self._rev, "state": state,
@@ -2167,6 +2179,11 @@ class Control:
                              # connector tells the sender, and the page says
                              # it in the header.
                              "agents_ask": self._head_agents_ask,
+                             # How full the context was at the end of
+                             # the last turn, and when that was. None: not
+                             # measured — which a reader must not take for
+                             # empty.
+                             "context": self._head_context,
                              # Not None: this session's reads of its inbox
                              # are failing, since then. A reader that sees a
                              # fresh beat beside this must not call the
@@ -2195,13 +2212,34 @@ class Control:
                         f"time is read now")
 
     def _waiting(self) -> list[dict[str, Any]]:
-        """Every card still waiting for the owner, oldest first."""
+        """Every card still waiting for the owner, oldest first.
+
+        Each says since when (`t`, the card's own time in the log), and an
+        approval names the tool it is about: an agent whose message started
+        this turn reads the head through the connector, and "working" did not
+        tell it the model from an owner who has not answered yet (feedback
+        957c377c3685). The NAME only — what the tool was called with stays in
+        the log, which the connector does not read.
+        """
         # `getattr`: a channel that has never posted a card has nothing here.
-        cards = [{"i": card.index, "kind": "approval"}
+        cards = [self._card(card.index, "approval")
                  for card in getattr(self, "_approvals", {}).values() if not card.future.done()]
-        cards += [{"i": card.index, "kind": "question"}
+        cards += [self._card(card.index, "question")
                   for card in getattr(self, "_questions_pending", {}).values() if not card.future.done()]
         return sorted(cards, key=lambda card: card["i"])
+
+    def _card(self, index: int, kind: str) -> dict[str, Any]:
+        card: dict[str, Any] = {"i": index, "kind": kind}
+        try:
+            event = self.events[index]
+        except (IndexError, TypeError):
+            return card
+        if isinstance(event.get("t"), int):
+            card["t"] = event["t"]
+        tool = event.get("tool")
+        if kind == "approval" and isinstance(tool, str) and TOOL_NAME.fullmatch(tool):
+            card["tool"] = tool
+        return card
 
     def _beat_every(self) -> float:
         """How often the head should beat right now.
@@ -2395,6 +2433,9 @@ class Control:
                     or self._queued() != getattr(self, "_head_queued", [])
                     # Agents were let in, or shut out: the connector reads it.
                     or not self._agents_said()
+                    # The context was measured again — at the end of
+                    # a turn, which is when the beat goes slow.
+                    or self.context != getattr(self, "_head_context", None)
                     # Deaf, or no longer: said when it happens.
                     or self._deaf_since != self._head_deaf
                     or self._lease_due):

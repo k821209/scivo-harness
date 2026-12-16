@@ -2789,6 +2789,13 @@ class Repl:
         if not isinstance(total, int) or not isinstance(limit, int) or not limit:
             return
         percent = int(percent if isinstance(percent, (int, float)) else total * 100 / limit)
+        if self.control:
+            # For an agent that reads this session through the connector: how
+            # full it is, before a long message is sent into it. Only a
+            # measure that was taken — a failed one returned above, and the
+            # last one stands with its own time.
+            self.control.context = {"percent": percent, "tokens": total, "limit": limit,
+                                    "at": int(time.time() * 1000)}
         threshold = usage.get("autoCompactThreshold")
         line = f"  context {percent}%  ({total:,} of {limit:,} tokens)"
         if brief:

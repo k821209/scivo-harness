@@ -896,6 +896,25 @@ or `stopped` (the turn ended early or said nothing), `cancelled` (the owner's
 message is not handed to the next session: the agent was told `not_read`, and
 sends again if it still wants to.
 
+Two things an agent could not see from that are said on the head, which is all
+of a session the connector reads (2026-12-17, from an agent's report that
+`working` did not tell the model working from the owner not having answered
+an approval, and that how full the session was reached it only as a line
+leaked into a reply):
+
+- **Which card is waiting, and since when.** Each entry of the head's
+  `waiting` list carries the card's own time (`t`), and an approval carries
+  the tool's name (`tool`). The name only: what the tool was called with stays
+  in the log, and a value that does not look like a name
+  (`control.TOOL_NAME`) is left off the head, not copied to it.
+- **How full the context was.** `context: {percent, tokens, limit, at}` is
+  what the session measured at the end of its last turn — the line it prints
+  — and when. It is `null` until a turn has ended, and stays as it was when
+  the endpoint cannot say: a failed measure is not a measure of zero, and not
+  a new time on an old number. During a turn it is behind.
+
+`tests/test_head_for_agents.py`.
+
 **What this does not close.** Inside the project a read runs as always, so an
 agent can ask about any file there and be answered — that is what the feature
 is for. A `Grep` or `Glob` over a project directory is not stopped by a
