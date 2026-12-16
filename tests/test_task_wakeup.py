@@ -83,6 +83,7 @@ def _repl(line: FakeLine | None = None, notify: str = "ask", root=None,
     stub._say = stub.said.append
     for name in ("_next_input", "_input_once", "_on_task_note", "_on_task_update", "_consume_wake",
                  "_wake_line", "_announce_wake", "_offer_wake", "_offer_on_page",
+                 "_settle_wake", "_still_news", "_untold_runs",
                  "_notify", "_tasks_file", "_read_task_store", "_stored_task_ids",
                  "_write_task_store", "_remember_task", "_forget_task",
                  "_task_ownership", "_session_in_output", "_task_on_disk"):

@@ -125,6 +125,9 @@ RUN_POLL_SECONDS = 30.0
 # it by itself. Measured in a transcript: the notification at :43, the first
 # tool call of the CLI's own turn at :47, and stream events earlier still.
 WAKE_GRACE = 15.0
+# An offer answered this long after it was made is said to be old in the turn
+# it starts (`Repl._wake_line`).
+WAKE_OLD = 120.0
 # Consecutive refusals before the watch gives up. An MCP without `run_notices`
 # refuses every time and should stop being asked; a dropped pipe should not
 # cost the notification for a job that is still running.
@@ -135,6 +138,17 @@ RUN_POLL_GIVE_UP = 3
 # model notice a finished job (2026-11-03).
 NOTIFY_YES = frozenset({"y", "ye", "yes", "ok", "okay", "go", "sure",
                         "ㅇ", "ㅇㅇ", "ㄱ", "ㄱㄱ", "네", "예", "응", "확인"})
+
+
+def _ago(seconds: float) -> str:
+    """A wait, as a person says it: "40 s", "12 min", "5 h 58 min"."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60} min"
 
 
 def _wake_summary(notes: list[str], *, name: int = 2, clip: int = 90) -> str:
@@ -473,6 +487,13 @@ class Repl:
         self.notify_mode = _notify_mode_from_env()
         self._wake = asyncio.Event()
         self._wake_notes: list[str] = []
+        # Which of those notes is a finished RUN, and which run: a run notice
+        # can be checked again before it is acted on (`_still_news`), a CLI
+        # task's cannot.
+        self._run_notes: dict[str, dict] = {}
+        # Turns that have ended here, typed or not — so an offer answered
+        # late can say how many ran while it waited.
+        self._turns_ended = 0
         # Notifications of the CLI's own tasks, held for WAKE_GRACE before they
         # are offered: the CLI usually answers one itself, at once, and then
         # there is nothing to wake for (see _on_unprompted).
@@ -806,8 +827,96 @@ class Repl:
             note += " — nothing recorded whether it worked, so read the log"
         if notice.get("log_path"):
             note += f" ({notice['log_path']})"
+        slug, analysis = notice.get("slug"), notice.get("analysis")
+        if run_key and isinstance(slug, str) and slug and isinstance(analysis, str) and analysis:
+            kept = getattr(self, "_run_notes", None)
+            if kept is not None:
+                kept[note] = {"slug": slug, "analysis": analysis, "run_key": run_key}
         self._wake_notes.append(note)
         self._wake.set()
+
+    # How long the question "is this still news?" may hold the prompt.
+    _NEWS_WAIT = 12.0
+
+    async def _untold_runs(self, about: list[dict]) -> set[str] | None:
+        """Of these runs, the ones this session has still not been told
+        finished — or None when that could not be asked.
+
+        Asked of `run_notices` with no watermark: it then lists every closed
+        run of this session's that nothing has told it about, and a run it
+        read for itself in the meantime (`wait_for_run`, `get_analysis_run`,
+        a correction it wrote) is not among them. One judgement, the MCP's,
+        of what "told" is.
+
+        None is not "none of them": an MCP that does not answer, or one from
+        before `analyses`, has not said the session knows.
+        """
+        from .scivo_mcp import connect
+
+        homes = sorted({(row["slug"], row["analysis"]) for row in about})
+        arguments = {"analyses": [list(pair) for pair in homes]}
+        try:
+            shared = self.control._client if (self.control and self.control.active) else None
+            if shared is not None:
+                outcome = await asyncio.wait_for(shared.call("run_notices", **arguments),
+                                                 self._NEWS_WAIT)
+            else:
+                async def own():
+                    async with connect(self.session.config) as client:
+                        return await client.call("run_notices", **arguments)
+                outcome = await asyncio.wait_for(own(), self._NEWS_WAIT)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — could not ask: the notes stand
+            return None
+        data = outcome.first if (outcome.ok and isinstance(outcome.first, dict)) else None
+        closed = data.get("closed") if data is not None else None
+        if not isinstance(closed, list):
+            return None
+        return {str(row.get("run_key")) for row in closed if isinstance(row, dict)}
+
+    async def _still_news(self, notes: list[str]) -> list[str]:
+        """The notes that are still worth a turn: a finished run the session
+        has since read for itself is dropped, and said to be.
+
+        The notice for a run is made by the watch, on its own clock. Twice in
+        one session it was made seconds before the model's own `wait_for_run`
+        came back with the same news, was offered when that turn ended, and
+        then waited on a card for six hours while the session did everything
+        there was to do with the run. The yes, when it came, started a turn
+        telling the model to "pick the work back up" on it (feedback
+        5eac21d1d14e; times from that session's own log).
+
+        A CLI task's note stays: nothing here can ask whether it was read.
+        """
+        known = getattr(self, "_run_notes", None) or {}
+        runs = {note: known[note] for note in notes if note in known}
+        if not runs:
+            return notes
+        untold = await self._untold_runs(list(runs.values()))
+        if untold is None:
+            return notes
+        kept = [note for note in notes if note not in runs or runs[note]["run_key"] in untold]
+        for note in notes:
+            if note not in kept:
+                known.pop(note, None)
+                self._say(ui.dim(f"  · run {runs[note]['run_key']} finished — already read by "
+                                 "this session, so no turn is started for it"))
+        return kept
+
+    async def _settle_wake(self) -> bool:
+        """Before a wake-up is offered or acted on: is any of it still news?
+        False: none is, and the wake-up is withdrawn."""
+        notes = list(self._wake_notes)
+        if not notes:
+            return True                  # a wake-up with no note is not ours to judge
+        left = await self._still_news(notes)
+        # Whatever arrived while that was being asked is kept.
+        self._wake_notes = left + [n for n in self._wake_notes if n not in notes]
+        if self._wake_notes:
+            return True
+        self._wake.clear()
+        return False
 
     def _on_idle_message(self, message) -> None:
         """A message that arrived between turns — printed now, above the
@@ -1180,19 +1289,32 @@ class Repl:
         self._wake.clear()
         return notes
 
-    def _wake_line(self, notes: list[str]) -> str:
+    def _wake_line(self, notes: list[str], waited: float = 0.0, turns: int = 0) -> str:
         """What the automatic turn says. Prefixed, because it was not typed.
 
         Deliberately thin: the notification itself is already in the
         conversation (that is why typing anything at all used to produce a
         report), so this only has to say that nobody is waiting to be asked.
+
+        `waited` is how long the offer stood before its owner said yes, and
+        `turns` how many turns ran here meanwhile. Past `WAKE_OLD` the line
+        says so: "pick the work back up" on something offered six hours ago
+        reads as new work, and the reply to it was a second submission
+        waiting to happen.
         """
         what = _wake_summary(notes)
         # "this session's own" is a checked claim, not a reassurance: a
         # notification whose session_id is not ours never reaches here.
-        return (f"[scivo] {what} — this session's own task, and the notification "
+        line = (f"[scivo] {what} — this session's own task, and the notification "
                 f"is above in this conversation. Nobody typed this: pick the work "
                 f"back up, or say what you found and stop.")
+        if waited >= WAKE_OLD:
+            ran = (f"{turns} turn{'s' if turns != 1 else ''} ran here in between"
+                   if turns else "no turn ran here in between")
+            line += (f" This is not new: it was offered to the owner {_ago(waited)} ago and "
+                     f"they have only now said yes; {ran}. Check what was already done "
+                     "with it before doing any of it again.")
+        return line
 
     async def _offer_wake(self, prompt: str, plain: str, typed: str) -> tuple[str, str] | None:
         """Ask before spending a turn on it — the default.
@@ -1205,6 +1327,7 @@ class Repl:
         """
         notes = self._consume_wake()
         what = _wake_summary(notes)
+        asked, turns_then = time.monotonic(), getattr(self, "_turns_ended", 0)
         if self.control is not None and self.control.active:
             # The page renders the question card and collects the answer. Asking
             # in the terminal ONLY, while someone is on the page, is the mistake
@@ -1224,7 +1347,17 @@ class Repl:
                 ui.yellow("  pick it up? ") + ui.dim("[y/N, or say what you want instead] "),
                 "  pick it up? [y/N] ", default=typed)).strip()
         if reply.lower() in NOTIFY_YES:
-            line = self._wake_line(notes)
+            # The yes may come hours after the question. What the session read
+            # for itself while the card stood is no longer something to start
+            # a turn on.
+            waited = time.monotonic() - asked
+            asked_about, notes = notes, await self._still_news(notes)
+            if asked_about and not notes:
+                self._say(ui.dim(f"  nothing left to pick up: what was asked about "
+                                 f"{_ago(waited)} ago has been read by this session since"))
+                return None
+            line = self._wake_line(notes, waited=waited,
+                                   turns=getattr(self, "_turns_ended", 0) - turns_then)
             print(f"{prompt}{_wake_shown(notes)}  {ui.dim('[task]')}", flush=True)
             return line, "task"
         return reply, "terminal"
@@ -1422,6 +1555,7 @@ class Repl:
             self.control.status(line.strip(), level="warn")
 
     def _on_result(self, message: ResultMessage) -> None:
+        self._turns_ended = getattr(self, "_turns_ended", 0) + 1
         self.session_id = message.session_id or self.session_id
         self._note_provider()
         cache = cache_note(message)
@@ -1797,6 +1931,11 @@ class Repl:
         typed, self._typed_ahead = self._typed_ahead, ""
         on_page = bool(self.control and self.control.active)
         # A notification that landed before we got here needs no race.
+        if self.notify_mode != "off" and self._wake.is_set() and not await self._settle_wake():
+            # Every run it was about has been read here already: no offer, no
+            # turn. What was typed ahead opens the prompt the next time round.
+            self._typed_ahead = typed
+            return None
         if self.notify_mode != "off" and self._wake.is_set():
             if self.notify_mode == "ask":
                 # The offer's prompt carries what was typed, so it is not
@@ -1837,6 +1976,9 @@ class Repl:
             self._consume_wake()
             return terminal.result(), "terminal"
         if wake is not None and wake in done and (web is None or web not in done):
+            if not await self._settle_wake():
+                self._typed_ahead = half_typed
+                return None
             if self.notify_mode == "ask":
                 return await self._offer_wake(prompt, plain, half_typed)
             self._typed_ahead = half_typed
