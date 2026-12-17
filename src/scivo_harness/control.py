@@ -1634,6 +1634,10 @@ class Control:
             self._touch(held.index)
             return
         again = {k: v for k, v in event.items() if k not in {"i", "t", "state"}}
+        # The page writes a time on every bubble, and the new event's own is
+        # the moment the session started on it: this is when it was said.
+        if isinstance(event.get("t"), int):
+            again["said"] = event["t"]
         for key in [k for k in event if k not in {"i", "t", "kind", "via", "mid"}]:
             del event[key]
         event["state"] = "moved"
@@ -1663,6 +1667,10 @@ class Control:
                 row["images"] = len(item["images"])
             if is_agents(item):
                 row["agent"] = item["agent"]
+            # When it was said, for a bubble drawn from this row alone.
+            if isinstance(held.index, int) and 0 <= held.index < len(self.events) \
+                    and isinstance(self.events[held.index].get("t"), int):
+                row["t"] = self.events[held.index]["t"]
             rows.append(row)
         return rows[:QUEUED_MAX]
 

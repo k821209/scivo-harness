@@ -119,11 +119,11 @@ const talk = (p) => p.evaluate(() => window.__push("content", "log-s1-0000", { e
   await pass(p, 2000);
   await say(p, "hello");
   await pass(p, 1000);
-  check("to a live session: sending…", (await pending(p))[0] === "you · web · sending…", await pending(p));
+  check("to a live session: sending…", /^you · web · \d\d\/\d\d, \d\d:\d\d [AP]M · sending…$/.test(String((await pending(p))[0]).replace(/\s/g, " ")), await pending(p));
   let beat = 1;
   for (let i = 0; i < 8; i++) { beat++; await p.evaluate((h) => window.__push("content", "head", h), head({ rev: beat, beat })); await pass(p, 5000); }
   check("it beats, so it stays connected through forty seconds of marks", (await dot(p)) === "live", await sub(p));
-  check("and the wording does not change", (await pending(p))[0] === "you · web · sending…", await pending(p));
+  check("and the wording does not change", /^you · web · \d\d\/\d\d, \d\d:\d\d [AP]M · sending…$/.test(String((await pending(p))[0]).replace(/\s/g, " ")), await pending(p));
   await p.close();
 }
 // 3. Not answering, then answering: the message's wording comes back.
@@ -137,7 +137,7 @@ const talk = (p) => p.evaluate(() => window.__push("content", "log-s1-0000", { e
   await p.evaluate((h) => window.__push("content", "head", h), head({ rev: 2, beat: 2 }));
   await pass(p, 2500);
   check("it beats again: connected, and the message is sending again",
-    (await dot(p)) === "live" && (await pending(p))[0] === "you · web · sending…", [await sub(p), await pending(p)]);
+    (await dot(p)) === "live" && /^you · web · \d\d\/\d\d, \d\d:\d\d [AP]M · sending…$/.test(String((await pending(p))[0]).replace(/\s/g, " ")), [await sub(p), await pending(p)]);
   await p.close();
 }
 await b.close();

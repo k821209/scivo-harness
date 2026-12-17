@@ -82,7 +82,8 @@ const READY = "Here is the render:\n\n![the render](#scivo-video:media/c6134b6d2
     return { video: true, controls: v.controls, inline: v.playsInline, preload: v.getAttribute("preload"), w: v.videoWidth, dur: Math.round(v.duration), advanced: v.currentTime - at,
              fits: box.right <= log.right + 1 && box.width > 100, cap: document.querySelector(".sc-video-cap")?.textContent,
              imgs: document.querySelectorAll('.sc-assistant img').length, asked: window.__asked,
-             around: document.querySelector(".sc-assistant").textContent.replace(/\s+/g, " ").trim(),
+             // The words, not the line that says when: that one is the bubble's own.
+             around: [...document.querySelector(".sc-assistant").childNodes].filter((n) => !(n.classList && n.classList.contains("sc-via"))).map((n) => n.textContent).join("").replace(/\s+/g, " ").trim(),
              inP: !!v.closest("p") };
   });
   check("a video the session uploaded is a player, not a broken picture", got.video === true && got.imgs === 0, got);

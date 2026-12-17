@@ -83,7 +83,7 @@ await p.evaluate((h) => window.__push("content", "head", h), head({ rev: 3, poll
 await settle();
 await p.fill("#sc-input", "second"); await p.keyboard.press("Enter"); await settle();
 const busyText = await p.locator(".sc-pending .sc-via").last().textContent();
-check("a message to a session that is reading fast carries no hint", busyText.trim() === "you · web · sending…", busyText);
+check("a message to a session that is reading fast carries no hint", /^you · web · \d\d\/\d\d, \d\d:\d\d [AP]M · sending…$/.test(busyText.replace(/\s/g, " ").trim()), busyText);
 
 check("no page errors", errors.length === 0, errors);
 await b.close();

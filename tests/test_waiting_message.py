@@ -373,3 +373,53 @@ def test_cancelled_is_the_word_not_the_emptiness():
     carries its words — a write that did not empty them, or an older page."""
     got = unread_after([{**old("inbox-a", "taken back, words left in"), "cancelled": True}], [])
     assert got == []
+
+
+# ── when it was said ────────────────────────────────────────────────────────
+# The page writes the date and time on every bubble (owner, 2026-12-18:
+# "말풍선마다 날짜 시간이 붙어야 될 것 같아"), from the event's own `t`.
+
+def ticking(monkeypatch, start: int = 1_781_000_000_000) -> None:
+    """A clock that moves a minute every time it is read."""
+    import itertools
+    ticks = itertools.count(start, 60_000)
+    monkeypatch.setattr(C, "_now_ms", lambda: next(ticks))
+
+
+def test_a_message_written_again_keeps_the_time_it_was_said(tmp_path, monkeypatch):
+    """A message that waited is written again where the session starts on it,
+    and a new event's time is the moment it is written: after a twenty-minute
+    turn the bubble would say twenty minutes later than its owner spoke."""
+    ticking(monkeypatch)
+    c = make(tmp_path)
+    c.delta("the turn that was running")
+    asyncio.run(c._intake([inbox("inbox-a", "next")]))
+    c.delta(" … and went on for a while")
+    c.end_assistant()
+    c.messages.get_nowait()
+    first, second = users(c)
+    assert first["state"] == "moved"
+    assert second["t"] > first["t"], "the clock moved between the two"
+    assert second["said"] == first["t"]
+
+
+def test_a_message_that_stayed_where_it_was_has_one_time(monkeypatch):
+    """Nothing was said after it: it is the same event, and its own time is
+    when it was said."""
+    ticking(monkeypatch)
+    c = make()
+    asyncio.run(c._intake([inbox("inbox-a", "next")]))
+    c.messages.get_nowait()
+    (event,) = users(c)
+    assert "said" not in event and isinstance(event["t"], int)
+
+
+def test_the_head_says_when_each_waiting_message_was_said(tmp_path, monkeypatch):
+    """The tray is drawn from the head when the message's own event is out of
+    what the page has loaded."""
+    ticking(monkeypatch)
+    c = make(tmp_path)
+    asyncio.run(c._intake([inbox("inbox-a", "first", 1), inbox("inbox-b", "second", 2)]))
+    rows = c._queued()
+    assert [row["t"] for row in rows] == [c.events[row["i"]]["t"] for row in rows]
+    assert rows[0]["t"] < rows[1]["t"]

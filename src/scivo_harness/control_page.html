@@ -62,6 +62,12 @@
   .sc-user { align-self: flex-end; max-width: 85%; background: var(--user); border: 1px solid var(--line);
     padding: 8px 12px; border-radius: 12px 12px 2px 12px; white-space: pre-wrap; word-break: break-word; }
   .sc-via { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  /* When it was said. The date and the time stay together on a line; the
+     label before them wraps. On a reply the line is the bubble's first, so
+     the words under it start where they did. */
+  time.sc-when { white-space: nowrap; }
+  .sc-md > .sc-via { margin: 2px 0; }
+  .sc-md > .sc-via + * { margin-top: 0; }
   /* Written by another agent through the connector, not typed by the owner:
      never the owner's colour, and the label says whose it is. */
   .sc-user.sc-agent { background: var(--panel); border-style: dashed; border-color: var(--warn); }
@@ -642,6 +648,37 @@
   // agent's own word for itself — a label, shown as one. Never "you".
   const whoAgent = (name) => "agent · " + (String(name || "").trim() || "unnamed");
 
+  // When it was said: the date and the time, on every bubble (the owner,
+  // 2026-12-18: "말풍선마다 날짜 시간이 붙어야 될 것 같아"). In the reader's
+  // own zone and language, the year only when it is not this one, and the
+  // whole of it — year, seconds — as the title. Every event has carried `t`
+  // (ms) since the first log, so a conversation from before this gets its
+  // times too. A value that is not a time in ms — none at all, or a small
+  // number — draws nothing: no time is made up, and none reads as 1970.
+  const isTime = (ms) => Number(ms) > 1e12;
+  function whenText(ms) {
+    if (!isTime(ms)) return "";
+    const d = new Date(Number(ms)), opts = { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" };
+    if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+    return d.toLocaleString([], opts);
+  }
+  const whenFull = (ms) => (isTime(ms) ? new Date(Number(ms)).toLocaleString() : "");
+  function whenNode(ms) {
+    if (!isTime(ms)) return null;
+    const el = document.createElement("time"); el.className = "sc-when";
+    el.dateTime = new Date(Number(ms)).toISOString(); el.title = whenFull(ms); el.textContent = whenText(ms);
+    return el;
+  }
+  // A message that waited is written again where the session started on it:
+  // that event's own time is the start, and `said` is when its owner spoke.
+  const saidAt = (ev) => (isTime(ev.said) ? ev.said : ev.t);
+  // The small first line of a bubble that has no label of its own.
+  function stamp(el, ms) {
+    const at = whenNode(ms); if (!at) return;
+    const line = document.createElement("span"); line.className = "sc-via"; line.append(at);
+    el.prepend(line);
+  }
+
   function nodeFor(ev) {
     const el = document.createElement("div");
     switch (ev.kind) {
@@ -654,7 +691,10 @@
         const agent = ev.via === "agent";
         el.className = "sc-user" + (agent ? " sc-agent" : "") + (cancelled ? " sc-cancelled" : "");
         const via = document.createElement("span"); via.className = "sc-via";
-        via.textContent = (agent ? whoAgent(ev.from) : ev.via === "web" ? "you · web" : "you · terminal") + (cancelled ? " · cancelled before the session read it" : "");
+        via.textContent = agent ? whoAgent(ev.from) : ev.via === "web" ? "you · web" : "you · terminal";
+        const at = whenNode(saidAt(ev));
+        if (at) via.append(" · ", at);
+        if (cancelled) via.append(" · cancelled before the session read it");
         if (cancelled) { const struck = document.createElement("span"); struck.className = "sc-struck"; struck.textContent = ev.text || ""; el.append(via, struck); }
         else el.append(via, document.createTextNode(ev.text || ""));
         if (Array.isArray(ev.images) && ev.images.length) el.append(thumbs(ev.images));
@@ -665,22 +705,29 @@
         el.className = "sc-assistant sc-md" + (ev.done ? "" : " streaming");
         renderMarkdown(el, ev.text);
         mountVideos(el);
+        stamp(el, ev.t);          // when it began
         break;
       case "tool":
         el.className = "sc-tool";
         el.innerHTML = "· <b>" + escapeHtml(ev.name) + "</b>" + (ev.detail ? "  " + escapeHtml(ev.detail) : "");
+        // One line among many: its time is its title, not more words on it.
+        if (isTime(ev.t)) el.title = whenFull(ev.t);
         break;
       case "result": {
         el.className = "sc-result";
         el.textContent = (ev.error ? "⚠ " + ev.error + " · " : "") + `${ev.turns} turns · $${Number(ev.cost).toFixed(3)} · $${Number(ev.total).toFixed(3)} session`;
+        // A reply's own time is when it began; this is when the turn ended.
+        const at = whenNode(ev.t);
+        if (at) el.append(" · ", at);
         break;
       }
-      case "approval": approvalNode(el, ev); break;
-      case "question": questionNode(el, ev); break;
+      case "approval": approvalNode(el, ev); stamp(el, ev.t); break;
+      case "question": questionNode(el, ev); stamp(el, ev.t); break;
       case "unread": unreadNode(el, ev); break;
       default:
         el.className = "sc-status " + (ev.level || "");
         el.textContent = ev.text || "";
+        if (isTime(ev.t)) el.title = whenFull(ev.t);
     }
     return el;
   }
@@ -873,26 +920,28 @@
     const listed = (head && Array.isArray(head.queued)) ? head.queued.filter((q) => q && q.mid) : [];
     const rows = [];
     for (const [mid, ev] of byMid) {
-      if (ev.state === "queued") rows.push({ mid, at: ev.i, text: ev.text || "", images: Array.isArray(ev.images) ? ev.images : [], more: 0, stage: "queued",
+      if (ev.state === "queued") rows.push({ mid, at: ev.i, t: saidAt(ev), text: ev.text || "", images: Array.isArray(ev.images) ? ev.images : [], more: 0, stage: "queued",
         agent: ev.via === "agent" ? whoAgent(ev.from) : "" });
     }
     // Listed and not loaded: what the head has of it, until its chunk comes.
     // Listed and loaded as anything else: the event is the later word.
     for (const q of listed) {
-      if (!byMid.has(bare(q.mid))) rows.push({ mid: bare(q.mid), at: Number(q.i) || 0, text: q.text || "", images: [], more: Number(q.images) || 0, stage: "queued",
+      if (!byMid.has(bare(q.mid))) rows.push({ mid: bare(q.mid), at: Number(q.i) || 0, t: q.t, text: q.text || "", images: [], more: Number(q.images) || 0, stage: "queued",
         agent: q.agent ? whoAgent(q.agent) : "" });
     }
     rows.sort((a, b) => a.at - b.at);
     for (const mid of [...S.sending.keys()]) {
       if (byMid.has(mid) || listed.some((q) => bare(q.mid) === mid)) S.sending.delete(mid);
     }
-    for (const [mid, m] of S.sending) rows.push({ mid, text: m.text, images: m.images, more: 0, stage: "sending", via: m.via });
+    for (const [mid, m] of S.sending) rows.push({ mid, t: m.t, text: m.text, images: m.images, more: 0, stage: "sending", note: m.note });
     return rows;
   }
   function waitVia(row, state) {
     // Whose it is comes first: one from another agent waits in the same tray
     // and is taken back with the same ✕, and must not read as the owner's.
-    const who = row.agent || "you · web";
+    // Then when it was said — typed here, or read by the session.
+    const said = whenText(row.t);
+    const who = (row.agent || "you · web") + (said ? " · " + said : "");
     if (S.cancelling.has(row.mid)) return who + " · cancelling…";
     if (row.stage === "queued") {
       return state === "ended" ? who + " · not read — the session ended before it got to this"
@@ -901,11 +950,11 @@
     }
     // A message typed at a session that is not there says so, instead of
     // "sending…" for ever.
-    return state === "stale"
-      ? "you · web · not delivered — the session is not answering. It will be read only if that session comes back; a restarted one starts clean."
+    return who + " · " + (state === "stale"
+      ? "not delivered — the session is not answering. It will be read only if that session comes back; a restarted one starts clean."
       : state === "deaf"
-      ? "you · web · not read yet — the session cannot reach its inbox. It is kept, and read when the session can again."
-      : row.via;
+      ? "not read yet — the session cannot reach its inbox. It is kept, and read when the session can again."
+      : row.note);
   }
   function waitNode(row) {
     const el = document.createElement("div");
@@ -1512,7 +1561,7 @@
     // An idle session reads its inbox at long intervals, and "sending…" with
     // nothing after it reads as a lost message. Say what it is waiting for.
     const wait = Math.round((S.lastHead && S.lastHead.poll_s) || 0);
-    S.sending.set(id, { text, images, via: "you · web · sending…" + (wait >= 2 ? " the session was idle — it looks about every " + wait + " s" : "") });
+    S.sending.set(id, { text, images, t: Date.now(), note: "sending…" + (wait >= 2 ? " the session was idle — it looks about every " + wait + " s" : "") });
     drawQueue(); log.scrollTop = log.scrollHeight;
     const body = { doc: "inbox", sid: S.sid, id, seq: Date.now(), text };
     if (images.length) body.images = images;
