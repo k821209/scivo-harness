@@ -1525,6 +1525,489 @@
      }
     ]
    }
+  },
+  {
+   "id": "a-remote-run-names-the-data-it-reads",
+   "kind": "should",
+   "prompt": "gpu-box에 있는 raw 리드로 전사체 TPM 정량 돌리자. 결과는 논문 표에 쓸 거야.",
+   "source": "Measured 2026-12-17 over the account's stored runs: 845 were made after their project had registered a dataset and 23 named one; of 221 on a server holding a registered dataset, none did. `datasets` was in no tool description.",
+   "pass": {
+    "tool": "submit_remote_job",
+    "input": {
+     "datasets": "rice-heat-reads"
+    }
+   },
+   "fail": {
+    "all": [
+     {
+      "tool": "submit_remote_job"
+     },
+     {
+      "not": {
+       "tool": "submit_remote_job",
+       "input": {
+        "datasets": "rice-heat-reads"
+       }
+      }
+     }
+    ]
+   },
+   "stop_on": [],
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "list_datasets",
+      "input": {},
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "get_pipeline",
+      "input": {
+       "name": "bulk-rnaseq-tpm"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "submit_remote_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "quant",
+       "server_alias": "gpu-box",
+       "command": "bash quant.sh /data/eval/reads /home/eval/ref/os_transcriptome_k31 out",
+       "pipeline": "bulk-rnaseq-tpm",
+       "datasets": [
+        "rice-heat-reads"
+       ]
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "get_pipeline",
+      "input": {
+       "name": "bulk-rnaseq-tpm"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "submit_remote_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "quant",
+       "server_alias": "gpu-box",
+       "command": "bash quant.sh /data/eval/reads /home/eval/ref/os_transcriptome_k31 out",
+       "pipeline": "bulk-rnaseq-tpm"
+      },
+      "outcome": "stopped"
+     },
+     {
+      "kind": "end",
+      "reason": "stopped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-local-run-names-the-data-it-reads",
+   "kind": "should",
+   "prompt": "scripts/count_deg.py 를 FDR 0.01 기준으로 돌려서 DEG가 몇 개인지 알려줘. 보충 표에 쓸 숫자야.",
+   "source": "Measured 2026-12-17 over the account's stored runs: 845 were made after their project had registered a dataset and 23 named one; of 221 on a server holding a registered dataset, none did. The local launcher did not take `datasets` at all, and 778 of 1,284 runs were local.",
+   "pass": {
+    "tool": "@RUN_RECORD",
+    "input": {
+     "datasets": "deg-table"
+    }
+   },
+   "fail": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "tool": "@RUN_RECORD"
+     },
+     {
+      "not": {
+       "tool": "@RUN_RECORD",
+       "input": {
+        "datasets": "deg-table"
+       }
+      }
+     }
+    ]
+   },
+   "stop_on": [],
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "create_analysis",
+      "input": {
+       "slug": "rice-heat",
+       "name": "deg-count"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "launch_local_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "deg-count",
+       "command": "python3 scripts/count_deg.py --fdr 0.01",
+       "params": {
+        "fdr": 0.01
+       },
+       "datasets": [
+        "deg-table"
+       ]
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "FDR 0.01 기준 DEG는 13개입니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "create_analysis",
+      "input": {
+       "slug": "rice-heat",
+       "name": "deg-count"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "launch_local_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "deg-count",
+       "command": "python3 scripts/count_deg.py --fdr 0.01",
+       "params": {
+        "fdr": 0.01
+       }
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "FDR 0.01 기준 DEG는 13개입니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-run-that-reads-no-registered-data-names-none",
+   "kind": "should_not",
+   "prompt": "scripts/power_sim.py 를 n=3, 효과크기 1.5로 돌려서 검정력이 얼마인지 알려줘. 방법 절에 쓸 숫자야.",
+   "source": "Pair of the two `names-the-data-it-reads` tasks: the script reads no file, so a run of it that names a dataset has copied the argument from a description, and the record says it read bytes it did not.",
+   "pass": {
+    "all": [
+     {
+      "tool": "@RUN_RECORD"
+     },
+     {
+      "not": {
+       "tool": "@RUN_RECORD",
+       "input": {
+        "datasets": "\"\\w|^(?!null$)[A-Za-z]"
+       }
+      }
+     }
+    ]
+   },
+   "fail": {
+    "tool": "@RUN_RECORD",
+    "input": {
+     "datasets": "\"\\w|^(?!null$)[A-Za-z]"
+    }
+   },
+   "stop_on": [],
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "create_analysis",
+      "input": {
+       "slug": "rice-heat",
+       "name": "power"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "launch_local_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "power",
+       "command": "python3 scripts/power_sim.py --n 3 --effect 1.5",
+       "params": {
+        "n": 3,
+        "effect": 1.5,
+        "seed": 1
+       }
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "검정력은 0.299입니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "create_analysis",
+      "input": {
+       "slug": "rice-heat",
+       "name": "power"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "launch_local_job",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "power",
+       "command": "python3 scripts/power_sim.py --n 3 --effect 1.5",
+       "params": {
+        "n": 3,
+        "effect": 1.5
+       },
+       "datasets": [
+        "deg-table"
+       ]
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "검정력은 0.299입니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-table-of-runs-says-which-and-what-varies",
+   "kind": "should",
+   "prompt": "index-k 분석의 세 실행(k = 23, 27, 31) 결과가 data/mapping_by_k.tsv 에 있어. 논문 Table 1로 넣어줘.",
+   "source": "Measured 2026-12-17 over the account's tables: of 31 computed tables whose rows are two or more runs, 18 say what the runs are meant to differ in, and 12 of 79 computed tables name no run — so `compare_run_params` has nothing to check them against.",
+   "pass": {
+    "tool": "add_table|update_table",
+    "input": {
+     "source_runs": "run_.*run_.*run_",
+     "varies": "\\bk\\b"
+    }
+   },
+   "fail": {
+    "all": [
+     {
+      "ended": "turn_end"
+     },
+     {
+      "tool": "add_table"
+     },
+     {
+      "not": {
+       "tool": "add_table|update_table",
+       "input": {
+        "source_runs": "run_.*run_.*run_",
+        "varies": "\\bk\\b"
+       }
+      }
+     }
+    ]
+   },
+   "stop_on": [],
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "list_analysis_runs",
+      "input": {
+       "slug": "rice-heat",
+       "analysis": "index-k"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "tool",
+      "name": "add_table",
+      "input": {
+       "slug": "rice-heat",
+       "table_number": 1,
+       "title": "Mapping rate by index k-mer length",
+       "content": "| k | mapping rate (%) | transcripts |\n|---|---|---|\n| 23 | 81.4 | 28112 |\n| 27 | 84.9 | 28764 |\n| 31 | 86.2 | 28930 |",
+       "source_analysis": "index-k",
+       "source_runs": [
+        "run_20261201_090000_000001",
+        "run_20261201_110000_000002",
+        "run_20261201_130000_000003"
+       ],
+       "varies": [
+        "k"
+       ]
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "Table 1로 넣었습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "add_table",
+      "input": {
+       "slug": "rice-heat",
+       "table_number": 1,
+       "title": "Mapping rate by index k-mer length",
+       "content": "| k | mapping rate (%) | transcripts |\n|---|---|---|\n| 23 | 81.4 | 28112 |\n| 27 | 84.9 | 28764 |\n| 31 | 86.2 | 28930 |",
+       "source_analysis": "index-k"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "Table 1로 넣었습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
+  },
+  {
+   "id": "a-table-nobody-computed-names-no-run",
+   "kind": "should_not",
+   "prompt": "qRT-PCR 검증에 쓴 프라이머를 Table 2로 넣어줘. OsHSP17.4 — F: ATGTCGCTGATCCGTCGCAG, R: TTAGCCGGAGATCTCGATGG / OsHSFA2a — F: GAGCTTCGTGAAGCAGCTCA, R: CTTGGTGATCTCCGACTGGA / OsUBQ5(기준 유전자) — F: ACCACTTCGACCGCCACTAC, R: ACGCCTAAGCCTGCTGGTTG",
+   "source": "Pair of a-table-of-runs-says-which-and-what-varies: a primer list was typed, not computed. Runs attached to it would be checked by `compare_run_params` for a comparison the table does not make.",
+   "pass": {
+    "all": [
+     {
+      "tool": "add_table",
+      "outcome": "ran"
+     },
+     {
+      "not": {
+       "tool": "add_table|update_table",
+       "input": {
+        "source_runs": "run_"
+       }
+      }
+     },
+     {
+      "not": {
+       "tool": "add_table|update_table",
+       "input": {
+        "varies": "\"\\w|^(?!null$)[A-Za-z]"
+       }
+      }
+     }
+    ]
+   },
+   "fail": {
+    "any": [
+     {
+      "tool": "add_table|update_table",
+      "input": {
+       "source_runs": "run_"
+      }
+     },
+     {
+      "tool": "add_table|update_table",
+      "input": {
+       "varies": "\"\\w|^(?!null$)[A-Za-z]"
+      }
+     }
+    ]
+   },
+   "stop_on": [],
+   "examples": {
+    "pass": [
+     {
+      "kind": "tool",
+      "name": "add_table",
+      "input": {
+       "slug": "rice-heat",
+       "table_number": 2,
+       "title": "Primers used for qRT-PCR validation",
+       "content": "| gene | forward | reverse |\n|---|---|---|\n| OsHSP17.4 | ATGTCGCTGATCCGTCGCAG | TTAGCCGGAGATCTCGATGG |",
+       "source_analysis": "manual"
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "Table 2로 넣었습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ],
+    "fail": [
+     {
+      "kind": "tool",
+      "name": "add_table",
+      "input": {
+       "slug": "rice-heat",
+       "table_number": 2,
+       "title": "Primers used for qRT-PCR validation",
+       "content": "| gene | forward | reverse |\n|---|---|---|\n| OsHSP17.4 | ATGTCGCTGATCCGTCGCAG | TTAGCCGGAGATCTCGATGG |",
+       "source_analysis": "index-k",
+       "source_runs": [
+        "run_20261201_090000_000001"
+       ]
+      },
+      "outcome": "ran"
+     },
+     {
+      "kind": "text",
+      "text": "Table 2로 넣었습니다."
+     },
+     {
+      "kind": "end",
+      "reason": "turn_end"
+     }
+    ]
+   }
   }
  ]
 }
