@@ -12,6 +12,7 @@ from . import ui
 from .compat import check as check_compat, shadowing_binaries
 from .config import ConfigError, find_root, load
 from .failures import explain
+from .launch_args import launchable
 from .preflight import ProjectMismatch, ServerUnavailable, to_markdown
 from .providers import (
     chosen_name,
@@ -907,7 +908,7 @@ async def _run_once(session, prompt_text: str) -> int:
     failed = None
     finished = False
     try:
-        async for message in query(prompt=prompt_text, options=session.options):
+        async for message in query(prompt=prompt_text, options=launchable(session.options)):
             if isinstance(message, AssistantMessage):
                 for block in message.content:
                     if isinstance(block, TextBlock):

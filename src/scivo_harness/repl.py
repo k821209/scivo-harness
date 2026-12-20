@@ -31,6 +31,7 @@ from claude_agent_sdk import (
 )
 
 from . import guardrails, ui
+from .launch_args import launchable
 from .prompt import HANDOFF_ASK
 from .pump import MessagePump, PumpClosed, StreamEnded
 from .control import Control, is_agents, merge_web_messages
@@ -2364,7 +2365,7 @@ class Repl:
         await self._stop_pump()
         with contextlib.suppress(Exception):     # the old process may already be gone
             await self.client.disconnect()
-        self.client = ClaudeSDKClient(options=options)
+        self.client = ClaudeSDKClient(options=launchable(options))
         await self.client.connect()
         await self._start_pump()
         if self.mode != (options.permission_mode or "default"):
@@ -3068,7 +3069,7 @@ class Repl:
         print()
         self._print_recap()
 
-        self.client = ClaudeSDKClient(options=self.session.options)
+        self.client = ClaudeSDKClient(options=launchable(self.session.options))
         await self.client.connect()
         await self._start_pump()
         if self.auto_control:
