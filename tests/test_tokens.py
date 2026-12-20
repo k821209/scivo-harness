@@ -274,7 +274,7 @@ def test_scivo_tokens_reads_every_session_of_the_project(tmp_path, monkeypatch, 
     # Not the twenty most recent: all of them.
     assert asked["limit"] is None
     assert "== aaaaaaaa" in out and "could not be read on this machine (bbbbbbbb)" in out
-    assert "300k window" in out
+    assert "500k window" in out
     # The default is fourteen days, and the flag changes it.
     monkeypatch.setattr(tokens.time, "time", lambda: NOW + 20 * 86400)
     assert cli.main(["tokens"]) == 0

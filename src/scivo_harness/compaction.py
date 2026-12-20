@@ -12,6 +12,7 @@ each compaction brings back counted in):
 
     window   against 400k    a compaction every
     1M       +81% … +91%     ~350 calls
+    500k     +13% … +14%     ~155 calls      (replayed 2026-12-20, two sessions)
     400k     —               ~110 calls
     300k     −12% … −13%     ~65 calls
     250k     −16%            ~45 calls
@@ -20,14 +21,18 @@ each compaction brings back counted in):
 Asked through the SDK before a first turn, CLI 2.1.321 and 2.1.337 both
 answer `autoCompactThreshold` 967,000 with nothing set and 267,000 with the
 variable at 300000 — so the variable holds on both, whatever the default is.
+(The threshold is the window less 33,000: 467,000 at the default.)
 
 After a compaction about 110k is back at once (the prompt, the tools, the
 summary, the files it re-attaches), so a 200k window leaves under 60k to work
 in: the summaries cost what the shorter context saves, and a summary is where
 detail is lost. 300k is where most of the saving is had for the fewest extra
-summaries. What a compaction costs in the quality of the work was NOT measured
-— only how often one falls in the middle of a prompt — which is why the number
-can be changed:
+summaries, and it was the default from 2026-12-12. What a compaction costs in
+the quality of the work was NOT measured — only how often one falls in the
+middle of a prompt — and on 2026-12-20 the owner judged that cost too high
+("too much is lost") and chose 500k. Replayed that day on two sessions: 500k
+uses about 29% more than 300k and compacts less than half as often (24
+against 58, and 10 against 22). The number can still be changed:
 
     scivo --compact-at 250k        this run
     SCIVO_COMPACT_AT=250k          every run from this shell
@@ -46,7 +51,7 @@ from collections.abc import Mapping
 # `autoCompactWindow` setting, and the window is capped at the model's own.
 VAR = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 SETTING = "SCIVO_COMPACT_AT"
-DEFAULT = 300_000
+DEFAULT = 500_000
 # Below this Claude Code does not take the value as written.
 MINIMUM = 100_000
 _LEAVE = ("off", "auto", "default")

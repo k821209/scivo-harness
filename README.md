@@ -367,8 +367,8 @@ it — `/clear` is the way out, and the old conversation stays in
 
 Every call re-reads the whole conversation, so how large it may grow before it
 is summarised is most of what a long session uses. scivo starts Claude Code
-with a 300k window on Anthropic's models (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`),
-which compacts at about 267k.
+with a 500k window on Anthropic's models (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`),
+which compacts at about 467k.
 
 ```
 scivo --compact-at 250k      this run: 400000, 1M … or `off` to leave it to Claude Code
@@ -376,13 +376,16 @@ SCIVO_COMPACT_AT=250k        every run from this shell
 /context                     the threshold in force, inside a session
 ```
 
-Why 300k: two sessions' own calls were replayed under other windows
-(2026-12-12). Against a 400k window, 300k used 12–13% less and compacted 1.6
-times as often; 250k 16% less and 2.4 times as often; 200k no less than 250k,
-4.5 times as often; 1M 81–91% more. After a compaction about 110k comes
-straight back (the prompt, the tools, the summary), so below 250k the
-summaries cost what the shorter context saves — and a summary is where detail
-is lost, which was not measured. A window you exported yourself is left alone,
+Why 500k: a summary is where detail is lost, and that loss is the one thing
+the measurements below do not count. Two sessions' own calls were replayed
+under other windows (2026-12-12). Against a 400k window, 300k used 12–13% less
+and compacted 1.6 times as often; 250k 16% less and 2.4 times as often; 200k
+no less than 250k, 4.5 times as often; 1M 81–91% more. After a compaction
+about 110k comes straight back (the prompt, the tools, the summary), so below
+250k the summaries cost what the shorter context saves. 300k was the default
+until 2026-12-20; replayed again that day, 500k uses about 29% more than 300k
+and compacts less than half as often. `scivo --compact-at 300k` is the earlier
+default. A window you exported yourself is left alone,
 a provider with its own endpoint keeps the window its server reports, and
 anything other than the default is said when the session starts.
 

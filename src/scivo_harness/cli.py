@@ -125,7 +125,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--compact-at", default=None, type=_compact_arg, metavar="TOKENS",
                         help="the window the conversation is summarised at: 250k, "
                              "400000, 1M, or `off` to leave it to Claude Code "
-                             "(default: 300k on Anthropic's models; $SCIVO_COMPACT_AT "
+                             "(default: 500k on Anthropic's models; $SCIVO_COMPACT_AT "
                              "says the same for every run)")
     parser.add_argument("--budget", type=float, default=None, metavar="USD",
                         help="stop the session when spend reaches this")

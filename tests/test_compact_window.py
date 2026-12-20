@@ -5,8 +5,11 @@ the sessions measured at first, near 365k later, by its own choice. Two
 sessions' own calls, replayed under other windows (2026-12-12): against
 400k, a 300k window used 12–13% less and compacted 1.6 times as often; 250k
 16% less, 2.4 times as often; 200k no less than 250k, 4.5 times as often —
-below 250k the summaries cost what the shorter context saves. So 300k, as a
-number that can be changed.
+below 250k the summaries cost what the shorter context saves. 300k was the
+default until 2026-12-20, when the owner chose 500k for fewer summaries:
+replayed again that day, 500k used 13–14% more than 400k (29% more than
+300k) and compacted less than half as often as 300k. A number that can be
+changed.
 """
 from __future__ import annotations
 
@@ -65,7 +68,7 @@ def test_what_is_not_a_window_is_refused(text):
 
 def test_a_session_on_anthropic_gets_the_default_and_nothing_is_said():
     env, note = for_session(False, {})
-    assert env == {VAR: str(DEFAULT)} and DEFAULT == 300_000
+    assert env == {VAR: str(DEFAULT)} and DEFAULT == 500_000
     # A line on every start is a line nobody reads.
     assert note is None
 
@@ -133,7 +136,7 @@ def test_a_setting_nobody_can_read_stops_the_start():
 
 def test_the_environment_claude_code_starts_with_carries_it():
     endpoint = prepare(Provider(name="anthropic"))
-    assert endpoint.env[VAR] == "300000"
+    assert endpoint.env[VAR] == "500000"
     assert endpoint.note is None
 
 
@@ -229,10 +232,10 @@ def test_how_a_window_is_written_back():
 # ── what a report says is in force ───────────────────────────────────────────
 
 def test_a_report_names_the_window_a_new_session_would_get():
-    assert "300k window" in compaction.in_force({})
+    assert "500k window" in compaction.in_force({})
     assert "250k window" in compaction.in_force({SETTING: "250k"})
-    assert "500k window" in compaction.in_force({VAR: "500000"})
-    assert "1M window" in compaction.in_force({SETTING: "1m", VAR: "500000"})
+    assert "700k window" in compaction.in_force({VAR: "700000"})
+    assert "1M window" in compaction.in_force({SETTING: "1m", VAR: "700000"})
 
 
 def test_it_says_when_the_choice_is_claude_codes():
