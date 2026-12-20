@@ -234,3 +234,16 @@ def test_a_local_session_is_not_told_that_full_carries_everything():
     assert "restart under" not in said
     cloud = prompt.build(Briefing(), toolsets.plan(REAL, "video"), guide=None)
     assert "`scivo --profile full`" in cloud
+
+
+def test_the_blog_tools_are_export_tools_of_the_paper_domain():
+    # `list_blogs` and `send_blog_draft` matched no needle and fell into
+    # `core`: carried by a deck or a video session that has no paper to send,
+    # and reachable by no local kit, which loads a group and leaves core out.
+    assert toolsets.group_of("send_blog_draft") == "paper/export"
+    assert toolsets.group_of("list_blogs") == "paper/export"
+    names = NAMES + ["list_blogs", "send_blog_draft"]
+    assert {"list_blogs", "send_blog_draft"} <= set(toolsets.plan(names, "writing").kept)
+    assert not {"list_blogs", "send_blog_draft"} & set(toolsets.plan(names, "video").kept)
+    # A remote log is still a log: the needle is a whole word's start.
+    assert toolsets.group_of("tail_remote_log") == "analysis"

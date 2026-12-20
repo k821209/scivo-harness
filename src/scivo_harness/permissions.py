@@ -31,6 +31,8 @@ from .session import scivo_tool_label
 # Tools whose effects leave this machine or cannot be undone from here. They are
 # never remembered as "always" — approving one is approving that one.
 OUTWARD = ("youtube_", "publish_page", "update_publication", "add_passcode",
+           # A draft on the person's own blog: an account outside Scivo.
+           "send_blog_draft",
            # The control page's own transcript and status live in page data; an
            # "always" here would let the model write what the owner reads as
            # harness output (a fake approval card, say).
