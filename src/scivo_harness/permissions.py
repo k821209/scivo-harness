@@ -40,7 +40,21 @@ OUTWARD = ("youtube_", "publish_page", "update_publication", "add_passcode",
            "submit_remote_job", "kill_remote_job", "launch_local_job")
 
 
-from .shellread import SHELL_TOOLS, shell_allowed, shell_rules
+from .shellread import SHELL_TOOLS, shell_allowed, shell_excess, shell_places, shell_rules
+
+# The host's tools that change a file, and the argument that says which.
+EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
+              "NotebookEdit": "notebook_path"}
+# … and the ones that read one: asked about or not by the guards, never by an
+# earlier "always" (`Guardrails.on_guest_read`).
+GUEST_FILE_TOOLS = frozenset({"Read", "Glob", "Grep"})
+# A tool that takes a record away. In an agent's turn an earlier "always" does
+# not answer for one.
+_REMOVING = ("delete_", "clear_", "revoke_", "kill_", "remove_")
+
+
+def removes(tool_name: str) -> bool:
+    return tool_name.rsplit("__", 1)[-1].startswith(_REMOVING)
 
 
 def full_command(tool_name: str, payload: dict[str, Any]) -> str | None:
@@ -179,6 +193,15 @@ class Approvals:
         # it does for the owner, but a card that does go up still says whose
         # message the call came of.
         self.agent: str = ""
+        # Set with `guest` where the owner is asked only for what goes too
+        # far (`/agents on`; user, 2026-12-21: "기본 noask, 과한 것만 주인 승인",
+        # then "허용해 둔 명령만 자동"). The turn is still a guest's — a card
+        # says so, nothing said in it is remembered — but `_eased` answers
+        # for the owner where the call stays inside the project and is of a
+        # kind they allowed. `inside(path)` says whether a path is in the
+        # project; without it nothing can be placed, and everything is asked.
+        self.excess_only: bool = False
+        self.inside: Any = None
         # One question at a time. A model that emits five update_section calls
         # in one turn gets five permission requests at once; answered
         # concurrently they were five prompts on screen and five threads
@@ -217,7 +240,7 @@ class Approvals:
     def _remembered(self, tool_name: str, payload: dict[str, Any]) -> bool:
         """Has the person already said yes to calls like this one?"""
         if self.guest:
-            return False
+            return bool(self.excess_only) and self._eased(tool_name, payload)
         if tool_name in SHELL_TOOLS:
             if self.read_only:
                 return False
@@ -225,6 +248,41 @@ class Approvals:
                 return True                  # `/permissions always Bash`, by name
             return shell_allowed(str(payload.get("command", "")), self.shell_rules)
         return tool_name in self.always
+
+    def _placed_inside(self, path: Any) -> bool:
+        if not (isinstance(path, str) and path.strip()) or self.inside is None:
+            return False
+        try:
+            return bool(self.inside(path))
+        except Exception:  # noqa: BLE001 - could not be placed: not inside
+            return False
+
+    def _eased(self, tool_name: str, payload: dict[str, Any]) -> bool:
+        """In an agent's turn that asks only for what goes too far: does this
+        call run without the owner being asked?
+
+        An edit of a file inside the project does. A shell command does where
+        every part of it is a kind the owner said "always" to, none of it
+        takes away, installs or sends out (`shell_excess`), and no word of it
+        points out of the project. Any other tool does where the owner said
+        "always" to it and it neither removes nor reaches outside.
+
+        Allowing a tool BY NAME does not count for the shell or the file
+        tools: that would be every command and every path.
+        """
+        if tool_name in EDIT_TOOLS:
+            return self._placed_inside(payload.get(EDIT_TOOLS[tool_name]))
+        if tool_name in SHELL_TOOLS:
+            command = str(payload.get("command", ""))
+            if self.read_only or not shell_allowed(command, self.shell_rules):
+                return False
+            if shell_excess(command) is not None:
+                return False
+            places = shell_places(command)
+            return places is not None and all(self._placed_inside(place) for place in places)
+        if tool_name in GUEST_FILE_TOOLS:
+            return False
+        return tool_name in self.always and not is_outward(tool_name) and not removes(tool_name)
 
     async def _questions(self, payload: dict[str, Any]):
         """Actually ask the model's question, instead of reporting no answer.

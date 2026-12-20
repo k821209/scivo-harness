@@ -844,10 +844,17 @@ session could take such a message: "에이전트 말로 표시"). It is off unti
 owner says `/agents on` in the session; `/agents off` ends it, and `/agents`
 alone says which. The switch is kept in `<project>/.scivo/agents.json`, so it
 is this project's on this machine, and a restarted session starts as the last
-one was left. A file that is missing or cannot be read is "off". `/agents
-noask` is a third word, for an owner who wants the message acted on with
-nobody asked — see "Not asking" below; everything before that describes
-`/agents on`.
+one was left. A file that is missing or cannot be read is "off". How much the
+owner is asked in such a turn is said with the word that turns it on:
+
+| word | the owner is asked | `agents.json` |
+|---|---|---|
+| `/agents on` | only for what goes too far — see "Asked for what goes too far" below (since 2026-12-21) | `"ask": true` |
+| `/agents ask` | about everything that needs approval — what `on` meant until 2026-12-21 | `"ask": "all"` |
+| `/agents noask` | about nothing their own message would not be asked — see "Not asking" below | `"ask": false` |
+
+Everything from here to those two sections describes `/agents ask`: the way
+that asks most, and the base the other two take from.
 
 This session holds a shell and a key that reaches the account, and the name on
 an agent's message is that agent's own word. So the message is kept apart from
@@ -925,14 +932,75 @@ credential file being in it. The read-only Scivo tools run unasked as in any
 turn; the agent's key already reaches those records. Everything else rests on
 the model reading the note at the top of the message.
 
+### Asked for what goes too far — `/agents on`
+
+User, 2026-12-21. An agent brought it as the owner's decision ("기본 noask, 과한
+것만 주인 승인": asking about every write kills a coding loop between agents —
+74 seconds a round with an approval in it — and trains the owner to press yes);
+the session held it until the owner said it at its own prompt ("noask 관련은
+그렇게 가자"), and two answers settled the form: **`/agents on` is this way**,
+with asking about everything moved to `/agents ask`, and **a shell command runs
+unasked only where the owner allowed that kind before**. A project left at
+`/agents on` under the old meaning changes with the word, and its next session
+says so once on its page.
+
+The turn is still a guest's in every way but one — its own turn, shown as the
+agent's, a session in a mode that asks for nothing put in the one that asks,
+reads that leave the project asked about, nothing said on a card remembered.
+The one difference is `Approvals._eased`, which answers for the owner when:
+
+| | runs with the owner not asked |
+|---|---|
+| a file edit (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) | the file is inside the project (or a directory the user added) |
+| a shell command | every part of the line is a kind the owner said `always` to, none of it goes too far (`shellread.shell_excess`), and no word of it points out of the project (`shellread.shell_places`) |
+| any other tool | the owner said `always` to it, and it neither removes a record nor reaches outside |
+
+**Asked every time, allowed before or not:** taking something away (`rm`, `git
+clean`, a `delete_*` tool), installing or removing packages, `git push` and
+whatever else sends or fetches (`curl`, `ssh`, `gh`, a deploy), the tools that
+reach outside this machine, and any path outside the project. Allowing the
+shell or a file tool BY NAME (`/permissions always Bash`) does not count in
+such a turn: that would be every command and every path.
+
+**Refused, with nobody asked** (`Guardrails.on_agent_forbidden`): a command run
+as another user (`sudo`, `su`, `doas`), a file that is a credential by its
+name — read or written, by a tool or named in a shell line — and the files
+that hold this session's own settings (`.scivo/settings.json`,
+`providers.toml`, `agents.json`, `.claude/settings*.json`, `~/.config/scivo`).
+
+**Limits** (also in a `noask` turn — wherever not every call is put to the
+owner): one message may make `AGENT_TURN_CALLS` (100) tool calls and run
+`AGENT_TURN_SECONDS` (20 minutes), then the turn is ended and the agent told.
+Time in which a card is up for the owner is not counted. The numbers are the
+harness's; a model with a smaller limit of its own keeps it.
+
+**What this is not.** It is not a sandbox. A command the owner allowed runs
+with their whole account: a test the agent has just edited can delete, post or
+read `~/.ssh` once it runs, and none of the rules above sees that — they read
+the call, not what the program does. That is why a shell command is unasked
+only where the owner allowed its kind (the alternative, every command inside
+the folder unasked, was put to them and declined). Also not seen: a file
+reached through a variable, a glob or a script written earlier; a `Grep` over
+a folder that has a credential file in it; and a rule in Claude Code's own
+settings (`permissions.allow`), which the CLI applies before this is asked.
+The words are kept in `shellread.py`; a kind of command missing from them is
+unasked where the owner allowed it.
+
+It is said where the owner looks: `/agents on` prints what it opens, the
+header reads `connected · open to agents, asking you only for what goes too
+far`, each such turn starts with a line in the terminal, and the head carries
+`agents_asking` (`"all"`, `"excess"`, `"none"`) beside `agents_ask`.
+`tests/test_agents_excess.py`.
+
 ### Not asking — `/agents noask`
 
 User, 2026-12-16, on the above: "기본은 승인을 기반하는 게 좋은데 승인 없이 하는
-설정도 넣어 두는 게 좋겠다." So asking stays what `on` means, and not asking is
-something the owner says in so many words: `/agents noask` writes `{"on": true,
-"ask": false}`, and only that reads as "do not ask" — a file that is off, or
-says anything else about `ask`, asks. `/agents on` goes back to asking, and
-`/agents off` then `on` never comes back as `noask`.
+설정도 넣어 두는 게 좋겠다." So not asking is something the owner says in so
+many words: `/agents noask` writes `{"on": true, "ask": false}`, and only that
+reads as "do not ask" — a file that is off, or says anything else about `ask`,
+asks. `/agents on` and `/agents ask` go back to asking, and `/agents off` then
+`on` never comes back as `noask`. (What `on` itself asks for changed on
+2026-12-21 — the section above.)
 
 In a `noask` session an agent's turn has **the standing of the owner's own
 typed message, and no more**: the session's permission mode is left as it is,

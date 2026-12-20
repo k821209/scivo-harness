@@ -69,6 +69,13 @@ AGENT = "agent"
 AGENT_TEXT = 4_000         # characters in one message
 AGENT_NAME = 40            # … and in the name it gives, which is its own word
 AGENT_PER_HOUR = 12        # messages taken in an hour; each one is a model turn
+# One message from an agent, where the owner is not asked about every call
+# (`/agents on`, `/agents noask`): this many tool calls and this long, then the
+# turn is ended and the agent told. The time spent waiting for the owner's
+# answer on a card is not counted. (The numbers are the harness's; the owner
+# asked for limits, 2026-12-21.)
+AGENT_TURN_CALLS = 100
+AGENT_TURN_SECONDS = 20 * 60
 AGENT_STALE_MS = 15 * 60 * 1000    # older than this when it is read: not run
 AGENT_REPLY = 20_000       # characters of the session's answer that go back
 # What a tool's name looks like, for the one place a name leaves the log: the
@@ -626,14 +633,36 @@ def agents_asks(root: Any) -> bool:
     return not (isinstance(said, dict) and said.get("on") is True and said.get("ask") is False)
 
 
-def set_agents(root: Any, on: bool, ask: bool = True) -> None:
+def agents_asking(root: Any) -> str:
+    """How much the owner is asked in a turn another agent's message started:
+    "all", "excess" or "none".
+
+    `{"on": true, "ask": true}` is "excess" — what `/agents on` writes, and
+    what it wrote before 2026-12-21 when it meant asking about everything
+    (the owner chose that those projects change with the word). The word
+    False is "none" (`/agents noask`). Everything else — `"all"` as `/agents
+    ask` writes it, a file that is off, missing, unreadable, or says anything
+    else — is "all": asking less is something the owner said."""
+    try:
+        if not folder_trust.applies(root, AGENTS_FILE):
+            return "all"
+        said = json.loads((Path(root) / AGENTS_FILE).read_text())
+    except Exception:  # noqa: BLE001
+        return "all"
+    if not (isinstance(said, dict) and said.get("on") is True):
+        return "all"
+    return "none" if said.get("ask") is False else "excess" if said.get("ask") is True else "all"
+
+
+def set_agents(root: Any, on: bool, ask: Any = True) -> None:
     """Keep the switch in the project folder, so it is this project's on this
-    machine and a restarted session starts as the last one was left. Off is
-    never "not asking": turned on again later, it asks."""
+    machine and a restarted session starts as the last one was left. `ask` is
+    True (asked for what goes too far), "all" (asked for everything) or False
+    (not asked). Off is never "not asking": turned on again later, it asks."""
     path = Path(root) / AGENTS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"on": bool(on), "ask": not (bool(on) and ask is False),
-                                "at": _now_ms()}))
+    kept = True if not on else False if ask is False else "all" if ask == "all" else True
+    path.write_text(json.dumps({"on": bool(on), "ask": kept, "at": _now_ms()}))
     # Set at the session's prompt by its owner: their yes to these words, and
     # to no others — a file git tracks is read only as it was last set here.
     folder_trust.accept(path)
@@ -934,12 +963,17 @@ class Control:
     # Whether the owner is asked before an agent's message is acted on. Only
     # the word False is "no" (`/agents noask`); see `agents_unasked`.
     agents_ask: bool = True
+    # How much they are asked: "all", "excess" (`/agents on`) or "none". Kept
+    # beside `agents_ask` — the word older readers of the head know — and
+    # never allowed to say less than it does (`_asking`).
+    agents_asking: str = "all"
     _agent_open: dict = field(default_factory=dict)
     _agent_times: list = field(default_factory=list)
     _replies: dict = field(default_factory=dict)
     _replies_said: dict = field(default_factory=dict)
     _head_agents: bool | None = None
     _head_agents_ask: bool | None = None
+    _head_agents_asking: str | None = None
     # How full the model's context was when the session last measured it —
     # `{percent, tokens, limit, at}`, set by the REPL at the end of a turn —
     # or None for a session that has measured nothing yet. On the head for an
@@ -1579,17 +1613,30 @@ class Control:
         root = getattr(self.config, "root", None)
         self.agents_ok = agents_setting(root)
         self.agents_ask = agents_asks(root)
+        self.agents_asking = agents_asking(root)
 
     @property
     def agents_unasked(self) -> bool:
         """An agent's message is acted on here with its owner not asked."""
         return bool(self.agents_ok) and self.agents_ask is False
 
+    @property
+    def _asking(self) -> str | None:
+        """What the head says about how much the owner is asked: None where no
+        agent's message is taken, "none" only where `agents_ask` is the word
+        False, "excess" only where it was set in that word, else "all"."""
+        if not self.agents_ok:
+            return None
+        if self.agents_unasked:
+            return "none"
+        return "excess" if self.agents_asking == "excess" else "all"
+
     def _agents_said(self) -> bool:
         """Does the head on the page say what the session now holds about
-        agents? The connector reads both there before it writes."""
+        agents? The connector reads it there before it writes."""
         return (bool(self.agents_ok) == self._head_agents
-                and (not self.agents_unasked) == self._head_agents_ask)
+                and (not self.agents_unasked) == self._head_agents_ask
+                and self._asking == self._head_agents_asking)
 
     def say_agents(self) -> None:
         """Said once when the page comes up in a project left at
@@ -1600,6 +1647,14 @@ class Control:
             self.status("agents: on, and their messages are acted on without asking you "
                         "(`/agents noask`, kept from an earlier session). `/agents on` goes "
                         "back to asking, `/agents off` shuts them out.", level="warn")
+        elif self._asking == "excess":
+            # Also what a project left at `/agents on` before 2026-12-21 now
+            # is: said once, so the changed word is not found out by surprise.
+            self.status("agents: on — in a turn an agent's message starts, reading and editing "
+                        "files in this project and commands of a kind you allowed run without "
+                        "asking you; deleting, installing, pushing, sending out and leaving "
+                        "the project are asked. `/agents ask` asks about everything, "
+                        "`/agents off` shuts them out.")
 
     def _web_waits(self, held: Held) -> None:
         """Nobody is at the prompt to take this message: the page draws it as
@@ -2124,6 +2179,7 @@ class Control:
         self._head_deaf = self._deaf_since
         self._head_agents = bool(self.agents_ok)
         self._head_agents_ask = not self.agents_unasked
+        self._head_agents_asking = self._asking
         self._head_context = dict(self.context) if isinstance(self.context, dict) else None
         await self._call("put_page_data", pub_id=self.link.pub_id, collection="content",
                          doc_id="head", data={
@@ -2187,6 +2243,12 @@ class Control:
                              # connector tells the sender, and the page says
                              # it in the header.
                              "agents_ask": self._head_agents_ask,
+                             # "all" | "excess" | "none", or None where no
+                             # agent's message is taken: how much the owner
+                             # is asked in a turn an agent starts. "excess"
+                             # is `/agents on` — edits inside the project and
+                             # commands allowed before run unasked.
+                             "agents_asking": self._head_agents_asking,
                              # How full the context was at the end of
                              # the last turn, and when that was. None: not
                              # measured — which a reader must not take for

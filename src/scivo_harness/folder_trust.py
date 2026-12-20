@@ -225,6 +225,9 @@ def would_set(rel: str, path: Path) -> str:
                 return "it leaves other agents' messages off"
             if said.get("ask") is False:
                 return "it has this session act on another agent's message without asking you"
+            if said.get("ask") is True:
+                return ("it lets other agents write into this session's chat, and their turns edit "
+                        "files in this project without asking you")
             return "it lets other agents write into this session's chat, asking you each time"
     except (OSError, ValueError, AttributeError, TypeError):
         return "it could not be read"

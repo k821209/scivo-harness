@@ -830,17 +830,17 @@ def test_the_head_says_whether_the_owner_is_asked():
 
 def test_the_head_is_written_again_when_asking_changes():
     c = make(agents=True)
-    c._head_agents, c._head_agents_ask = True, True
+    c._head_agents, c._head_agents_ask, c._head_agents_asking = True, True, "all"
     assert c._agents_said() is True
     c.agents_ask = False
     assert c._agents_said() is False
-    c._head_agents_ask = False
+    c._head_agents_ask, c._head_agents_asking = False, "none"
     assert c._agents_said() is True
     c.agents_ok = False
     assert c._agents_said() is False
     # … and when agents are shut out of a session that was asking all along.
     asking = make(agents=True)
-    asking._head_agents, asking._head_agents_ask = True, True
+    asking._head_agents, asking._head_agents_ask, asking._head_agents_asking = True, True, "all"
     asking.agents_ok = False
     assert asking._agents_said() is False
 
@@ -1017,12 +1017,26 @@ class Says:
         self._agents = R.Repl._agents.__get__(self)
 
 
-def test_slash_agents_on_asks(tmp_path):
+def test_slash_agents_ask_asks_about_everything(tmp_path):
+    # What `/agents on` was until 2026-12-21 (user: "on = 등급 방식").
+    s = Says(tmp_path)
+    s._agents("ask")
+    assert (C.agents_setting(tmp_path), C.agents_asks(tmp_path), C.agents_asking(tmp_path)) == (True, True, "all")
+    assert (s.control.agents_ok, s.control.agents_ask, s.control.agents_asking) == (True, True, "all")
+    assert s.woken == 1
+    assert "asked of you" in s.said[-1] and "without asking" not in s.said[-1]
+
+
+def test_slash_agents_on_asks_for_what_goes_too_far_and_says_what_that_opens(tmp_path):
     s = Says(tmp_path)
     s._agents("on")
-    assert (C.agents_setting(tmp_path), C.agents_asks(tmp_path)) == (True, True)
-    assert (s.control.agents_ok, s.control.agents_ask) == (True, True) and s.woken == 1
-    assert "asked of you" in s.said[-1] and "without asking" not in s.said[-1]
+    assert (C.agents_setting(tmp_path), C.agents_asks(tmp_path), C.agents_asking(tmp_path)) == (True, True, "excess")
+    assert (s.control.agents_ok, s.control.agents_ask, s.control.agents_asking) == (True, True, "excess")
+    assert s.woken == 1
+    told = s.said[-1]
+    for needed in ("without asking you", "always", "deleting", "refused", "not fenced in",
+                   "with you not there", "/agents ask", str(C.AGENT_TURN_CALLS), "minutes"):
+        assert needed in told, needed
 
 
 def test_slash_agents_noask_is_on_and_does_not_ask_and_says_what_that_means(tmp_path):
@@ -1061,13 +1075,13 @@ def test_slash_agents_alone_says_which_of_the_three_and_changes_nothing(tmp_path
     assert C.agents_asks(tmp_path) is False and s.woken == 0
 
 
-@pytest.mark.parametrize("word", ["yes", "no-ask", "ask", "always", "noask now"])
-def test_slash_agents_takes_three_words(tmp_path, word):
+@pytest.mark.parametrize("word", ["yes", "no-ask", "auto", "always", "noask now", "all"])
+def test_slash_agents_takes_four_words(tmp_path, word):
     s = Says(tmp_path)
     s._agents(word)
-    assert "on | noask | off" in s.said[-1]
+    assert "on | ask | noask | off" in s.said[-1]
     assert not (tmp_path / ".scivo" / "agents.json").exists()
 
 
-def test_the_command_list_names_the_third_word():
-    assert "noask" in R.LOCAL_COMMANDS["/agents"]
+def test_the_command_list_names_every_word():
+    assert "on | ask | noask | off" in R.LOCAL_COMMANDS["/agents"]

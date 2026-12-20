@@ -189,3 +189,91 @@ def shell_allowed(command: str, remembered: set[str]) -> bool:
     if unreadable is not None:
         return False
     return bool(rules) and all(rule in remembered for rule in rules)
+
+
+# ── what goes too far for a turn somebody else started ──────────────────────
+#
+# In a turn another agent's message started (`/agents on`), a command of a
+# kind the owner allowed before runs unasked — unless it is one of these, which
+# are asked about every time: taking something away, bringing code in from
+# outside, sending something out. Read from the same parts `shell_rules`
+# reads, so what cannot be read is not judged here at all: it was never a kind
+# that could be allowed.
+#
+# This reads the command line. What a program does once it runs — a test that
+# deletes, a script that posts — is not seen from here.
+_REMOVES = frozenset({"rm", "rmdir", "unlink", "shred", "truncate", "dd", "mkfs"})
+_SENDS = frozenset({"curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat",
+                    "telnet", "ftp", "gh", "gcloud", "gsutil", "aws", "az", "firebase",
+                    "twine", "mail", "sendmail"})
+_INSTALLERS = frozenset({"apt", "apt-get", "brew", "dnf", "yum", "pacman", "snap", "gem"})
+_INSTALLS = {
+    "pip": {"install", "download", "uninstall"}, "pip3": {"install", "download", "uninstall"},
+    "uv": {"add", "remove", "sync", "pip", "tool"}, "poetry": {"add", "remove", "install", "update"},
+    "conda": {"install", "create", "remove", "update", "env"},
+    "mamba": {"install", "create", "remove", "update", "env"},
+    "micromamba": {"install", "create", "remove", "update", "env"},
+    "npm": {"install", "i", "add", "ci", "uninstall", "remove", "update", "publish", "link"},
+    "pnpm": {"install", "i", "add", "remove", "update", "publish", "link"},
+    "yarn": {"install", "add", "remove", "upgrade", "publish", "link"},
+    "npx": None, "cargo": {"install", "add", "publish"}, "go": {"install", "get"},
+    "docker": {"push", "pull", "login", "run", "rm", "rmi", "system", "volume"},
+    "kubectl": None, "systemctl": None, "claude": None, "scivo": None,
+}
+_GIT = {"push": "sends commits out", "clean": "removes files", "rm": "removes files",
+        "reset": "can discard work", "checkout": "can discard work", "restore": "can discard work",
+        "stash": "moves work away", "clone": "brings code in", "pull": "brings code in",
+        "fetch": "reaches a remote", "remote": "changes where commits go",
+        "config": "changes git's settings", "submodule": "brings code in",
+        "filter-branch": "rewrites history", "rebase": "rewrites history", "branch": None}
+
+
+def shell_excess(command: str) -> str | None:
+    """Why this line goes too far to run unasked in an agent's turn, or None.
+    None for a line that cannot be read too: that one is asked about anyway."""
+    for argv in shell_parts(command) or []:
+        program, rest = argv[0].rsplit("/", 1)[-1], argv[1:]
+        first = next((word for word in rest if not word.startswith("-")), "")
+        if program in _REMOVES:
+            return f"`{program}` takes something away"
+        if program in _SENDS:
+            return f"`{program}` reaches outside this machine"
+        if program in _INSTALLERS:
+            return f"`{program}` installs or removes software"
+        if program in _INSTALLS:
+            subs = _INSTALLS[program]
+            if subs is None or first in subs:
+                return f"`{program} {first}`".replace(" `", "`") + " installs, removes or publishes packages"
+        if program == "git":
+            if first == "branch" and any(w in ("-d", "-D", "--delete") for w in rest):
+                return "`git branch -d` removes a branch"
+            if _GIT.get(first):
+                return f"`git {first}` {_GIT[first]}"
+        if program == "find" and any(word in _FIND_ACTS for word in rest):
+            return "`find` here runs or removes something"
+    return None
+
+
+def shell_places(command: str) -> list[str] | None:
+    """Every word of the line that says WHERE — a path that is absolute, from
+    home, or climbs out with `..` — for the caller to place. None when a word
+    cannot be placed at all (a variable, a pattern that starts outside) or the
+    line cannot be read: the caller treats that as "somewhere else".
+
+    A bare relative path is not listed: it is under the directory the command
+    runs in, which the caller knows and this does not.
+    """
+    parts = shell_parts(command)
+    if parts is None:
+        return None
+    places: list[str] = []
+    for argv in parts:
+        for index, word in enumerate(argv):
+            if index == 0 and "/" not in word:
+                continue                     # the program, found on PATH
+            for piece in ([word.split("=", 1)[1]] if word.startswith("-") and "=" in word else [word]):
+                if "$" in piece:
+                    return None
+                if piece.startswith(("/", "~")) or ".." in piece.split("/"):
+                    places.append(piece)
+    return places
