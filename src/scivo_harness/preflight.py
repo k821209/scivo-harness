@@ -51,6 +51,28 @@ class ServerUnavailable(RuntimeError):
     case pointed the wrong way here."""
 
 
+class SignInFailed(ServerUnavailable):
+    """The MCP program is up and answered that it could not sign in.
+
+    Since MCP v0.1.20261222.post3 the program answers its host before it has
+    signed in, so a refused key is no longer a program that never came up: it
+    is the text of each tool call's error. Its own sentence is the message —
+    "did not start" and "did not answer" are both untrue of it."""
+
+
+SIGN_IN_MARK = "Scivo is not signed in"
+
+
+def sign_in_failure(error: str | None) -> str | None:
+    """The MCP program's own account of a failed sign-in, out of a tool error.
+
+    None when the error is anything else. The text before the mark is the
+    library's wrapper ("Error executing tool whoami: "), not the program's."""
+    text = error or ""
+    at = text.find(SIGN_IN_MARK)
+    return text[at:].strip() if at >= 0 else None
+
+
 @dataclass
 class PaperBrief:
     slug: str
@@ -155,6 +177,9 @@ async def gather(client: ScivoClient, config: ScivoConfig) -> Briefing:
 
     who = await client.call("whoami")
     if not who:
+        said = sign_in_failure(who.error)
+        if said:
+            raise SignInFailed(said)
         from . import scivo_mcp as _mcp
         tail = _mcp.last_stderr()
         raise ServerUnavailable(

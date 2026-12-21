@@ -13,7 +13,7 @@ from .compat import check as check_compat, shadowing_binaries
 from .config import ConfigError, find_root, load
 from .failures import explain
 from .launch_args import launchable
-from .preflight import ProjectMismatch, ServerUnavailable, to_markdown
+from .preflight import ProjectMismatch, ServerUnavailable, SignInFailed, sign_in_failure, to_markdown
 from .providers import (
     chosen_name,
     set_default,
@@ -370,7 +370,10 @@ async def _setup(args) -> int:
             who = await client.call("whoami")
             if not who:
                 undone = roll_back(mcp_path, backup)
-                print(ui.red(f"the MCP did not start: {who.error}\n{undone}"), file=sys.stderr)
+                # A program that is up and says it could not sign in (a
+                # refused key, since MCP v0.1.20261222.post3) speaks for itself.
+                why = sign_in_failure(who.error) or f"the MCP did not start: {who.error}"
+                print(ui.red(f"{why}\n{undone}"), file=sys.stderr)
                 return 1
             identity = who.first or {}
     except ServerUnavailable as exc:
@@ -1174,8 +1177,12 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(handlers[args.command](args))
     except ServerUnavailable as exc:
         print(ui.red(str(exc)), file=sys.stderr)
-        print(ui.dim("  the MCP server did not start — check `scivo doctor` (interpreter, key, install)"),
-              file=sys.stderr)
+        if isinstance(exc, SignInFailed):
+            print(ui.dim("  the MCP program is running; it is the sign-in that failed — "
+                         "check the key with `scivo doctor`"), file=sys.stderr)
+        else:
+            print(ui.dim("  the MCP server did not start — check `scivo doctor` (interpreter, key, install)"),
+                  file=sys.stderr)
         return 1
     except (ConfigError, ProjectMismatch, ProviderError, SetupError, SessionLookupError) as exc:
         print(ui.red(str(exc)), file=sys.stderr)

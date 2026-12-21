@@ -17,7 +17,8 @@ from pathlib import Path
 import pytest
 
 from scivo_harness.config import load
-from scivo_harness.preflight import ServerUnavailable
+from scivo_harness.preflight import ServerUnavailable, SignInFailed, gather, sign_in_failure
+from scivo_harness.scivo_mcp import ToolOutcome
 from scivo_harness.scivo_mcp import _startup_failure, connect
 from scivo_harness.setup import interpreter_path
 
@@ -119,3 +120,44 @@ def test_it_still_makes_a_relative_path_absolute(tmp_path, monkeypatch):
     (tmp_path / "py").write_text("#!/bin/sh\n")
     assert interpreter_path("./py") == str(tmp_path / "py")
     assert os.path.isabs(interpreter_path("~/nothing/here"))
+
+
+# ── a program that is up and could not sign in (MCP v0.1.20261222.post3) ────
+
+REFUSED = ("Error executing tool whoami: Scivo is not signed in, so no tool can reach the "
+           "project: the project API key was refused by the server (invalid api key). "
+           "Nothing a tool call does changes that: correct it and restart the session.")
+
+
+def test_the_programs_own_account_of_a_failed_sign_in_is_taken_out_of_the_tool_error():
+    said = sign_in_failure(REFUSED)
+    assert said.startswith("Scivo is not signed in")
+    assert "refused by the server" in said and "Error executing tool" not in said
+    assert sign_in_failure("Error executing tool whoami: boom") is None
+    assert sign_in_failure(None) is None and sign_in_failure("") is None
+
+
+def test_a_failed_sign_in_is_not_reported_as_a_program_that_did_not_answer():
+    class Client:
+        async def call(self, name, **_kw):
+            return ToolOutcome(False, error=REFUSED)
+
+    with pytest.raises(SignInFailed) as caught:
+        asyncio.run(gather(Client(), config=None))
+    text = str(caught.value)
+    assert "refused by the server" in text
+    assert "did not answer" not in text and "did not start" not in text
+    # Still the kind of failure the callers already handle (setup's rollback,
+    # the exit code): a subclass, not a new branch for each of them.
+    assert isinstance(caught.value, ServerUnavailable)
+
+
+def test_any_other_failed_whoami_is_reported_as_before():
+    class Client:
+        async def call(self, name, **_kw):
+            return ToolOutcome(False, error="McpError: Connection closed")
+
+    with pytest.raises(ServerUnavailable) as caught:
+        asyncio.run(gather(Client(), config=None))
+    assert not isinstance(caught.value, SignInFailed)
+    assert "did not answer" in str(caught.value)
