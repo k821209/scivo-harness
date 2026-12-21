@@ -132,6 +132,9 @@ def _run_loop(stub, client, monkeypatch):
     from scivo_harness import scivo_mcp
 
     monkeypatch.setattr(repl_mod, "RUN_POLL_SECONDS", 0.0)
+    # A lost watch starts again; here without the minute between tries.
+    monkeypatch.setattr(repl_mod, "RUN_WATCH_RETRY_SECONDS", 0.0)
+    monkeypatch.setattr(repl_mod, "RUN_WATCH_TRIES", 2)
 
     @contextlib.asynccontextmanager
     async def fake_connect(_config):
@@ -406,3 +409,97 @@ def test_an_mcp_with_no_run_notices_is_not_asked_over_a_second_connection(monkey
     _bind_watch(stub)
     asyncio.run(asyncio.wait_for(stub._follow_runs(), timeout=5))
     assert len(shared.calls) == 3
+
+
+# ── a watch that stops must say so, and start again (feedback 56d06fefe210) ──
+#
+# chung-fusili, 2026-12-21, from that session's own log: a job closed itself at
+# 12:31 and the harness printed "run … exit 0" at 14:30:20 — thirty seconds
+# after the session's NEXT submission, which is what starts a watch. Between
+# 12:22 and 14:29 there was no watch and no line saying so.
+
+def test_an_exception_on_the_pages_connection_moves_to_its_own_instead_of_ending(monkeypatch):
+    class Raises(_FakeClient):
+        async def call(self, name, **arguments):
+            self.calls.append({"name": name})
+            raise RuntimeError("ClosedResourceError")
+
+    gone, own = Raises([{}]), _FakeClient([
+        {"now": "T1", "closed": [_notice()], "still_open": 0}])
+    stub = _repl()
+    stub.control = types.SimpleNamespace(active=True, _client=gone, status=lambda *a, **k: None)
+    _run_loop(stub, own, monkeypatch)
+    assert len(gone.calls) == 1 and len(own.calls) == 1
+    assert len(stub._wake_notes) == 1, "the run that finished was never announced"
+
+
+def test_a_lost_watch_says_so_and_comes_back_for_the_run(monkeypatch, capsys):
+    """Lost on the first try, back on the second: the line is printed and put
+    on the page, and the run that closed meanwhile is still announced."""
+    class DownThenUp:
+        def __init__(self):
+            self.calls = 0
+
+        async def call(self, name, **arguments):
+            self.calls += 1
+            if self.calls <= 3:                    # three refusals = "lost"
+                return types.SimpleNamespace(ok=False, items=[], first=None, error="pipe closed")
+            payload = {"now": "T9", "closed": [_notice()], "still_open": 0}
+            return types.SimpleNamespace(ok=True, items=[payload], first=payload, error=None)
+
+    said = []
+    stub = _repl()
+    client = DownThenUp()
+    _run_loop(stub, client, monkeypatch)
+    out = capsys.readouterr().out
+    assert "lost the watch on this session's runs" in out and "trying again" in out
+    assert "stopped watching" not in out
+    assert len(stub._wake_notes) == 1
+    assert getattr(stub, "_watch_gone", "") == ""
+
+
+def test_a_watch_that_gives_up_says_a_finished_run_will_not_be_announced(monkeypatch, capsys):
+    class Refuses:
+        async def call(self, name, **arguments):
+            return types.SimpleNamespace(ok=False, items=[], first=None, error="pipe closed")
+
+    lines = []
+    stub = _repl()
+    stub.control = None
+    _run_loop(stub, Refuses(), monkeypatch)
+    out = capsys.readouterr().out
+    assert "stopped watching this session's runs" in out and "NOT announced" in out
+    # And the model is owed the same sentence with its next turn.
+    assert stub._watch_gone
+
+
+def test_the_page_is_told_too_when_the_watch_is_lost(monkeypatch, capsys):
+    class Refuses:
+        async def call(self, name, **arguments):
+            return types.SimpleNamespace(ok=False, items=[], first=None, error="pipe closed")
+
+    statuses = []
+    stub = _repl()
+
+    class Page:
+        active = True
+        _client = Refuses()
+
+        def status(self, text, level="info"):
+            statuses.append((level, text))
+
+    stub.control = Page()
+    _run_loop(stub, Refuses(), monkeypatch)
+    assert [level for level, _ in statuses] == ["warn", "warn"]
+    assert "trying again" in statuses[0][1] and "NOT announced" in statuses[1][1]
+
+
+def test_an_mcp_without_the_tool_is_not_called_lost(monkeypatch, capsys):
+    class NoTool:
+        async def call(self, name, **arguments):
+            return types.SimpleNamespace(ok=False, items=[], first=None,
+                                         error="Unknown tool: run_notices")
+
+    stub = _repl()
+    _run_loop(stub, NoTool(), monkeypatch)
+    assert "watch" not in capsys.readouterr().out

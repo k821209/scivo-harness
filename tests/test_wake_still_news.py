@@ -429,3 +429,101 @@ def test_a_run_notice_is_remembered_with_where_it_came_from(monkeypatch, capsys)
     (note, about), = stub._run_notes.items()
     assert note == stub._wake_notes[0]
     assert about == {"slug": "paper", "analysis": "stagea", "run_key": "run_7"}
+
+
+# ── a finished run the model was never handed (feedback 56d06fefe210) ─────────
+#
+# A task's notification is in the conversation whatever happens to its offer,
+# so "any other words become the turn, which carries the notification just the
+# same" was true of tasks. A finished RUN is printed by the harness and is
+# nowhere the model reads. chung-fusili, 2026-12-21, from that session's own
+# log: the notice for a run was made at 14:34:20 and no turn ever carried it —
+# the owner typed something else, and the model went on not knowing. The user:
+# "왜 알림이 안옴?"
+
+def _aside(stub) -> str:
+    async def go():
+        return await asyncio.wait_for(Repl._owed_aside(stub), 2.0)
+    return asyncio.run(go())
+
+
+def _owing(mcp, monkeypatch, line):
+    stub = _session(mcp, monkeypatch, line)
+    stub._runs_owed = []
+    stub._watch_gone = ""
+    return stub
+
+
+def test_typing_something_else_at_the_offer_leaves_the_run_owed_to_the_model(monkeypatch, capsys):
+    stub = _owing(Mcp(untold=["run_1"]), monkeypatch, FakeLine(answers=["다른 얘기"]))
+    _run(stub)
+    assert _input(stub) == ("다른 얘기", "terminal")       # their words are the turn
+    assert len(stub._runs_owed) == 1 and "run run_1 in p/asm finished" in stub._runs_owed[0]
+    aside = _aside(stub)
+    assert aside.startswith("[scivo] Not typed by the user")
+    assert "run run_1 in p/asm finished, exit 0" in aside and "analysis/asm/run.log" in aside
+    # Information, not an order to carry on with what was waiting.
+    assert "not a new request" in aside and "ask before starting work that was waiting" in aside
+    # Said once.
+    assert stub._runs_owed == [] and _aside(stub) == ""
+
+
+def test_declining_the_offer_leaves_it_owed_too(monkeypatch, capsys):
+    stub = _owing(Mcp(untold=["run_1"]), monkeypatch, FakeLine(answers=[""]))
+    _run(stub)
+    assert _input(stub) == ("", "terminal")                 # "not now": no turn
+    assert "run_1" in _aside(stub)                          # but the next turn says it finished
+
+
+def test_saying_yes_hands_it_over_and_nothing_is_owed(monkeypatch, capsys):
+    stub = _owing(Mcp(untold=["run_1"]), monkeypatch, FakeLine(answers=["y"]))
+    _run(stub)
+    line, via = _input(stub)
+    assert via == "task" and "run_1" in line
+    assert stub._runs_owed == [] and _aside(stub) == ""
+
+
+def test_a_run_the_session_read_for_itself_meanwhile_is_not_said_again(monkeypatch, capsys):
+    mcp = Mcp(untold=["run_1"])
+    stub = _owing(mcp, monkeypatch, FakeLine(answers=["다른 얘기"]))
+    _run(stub)
+    _input(stub)
+    mcp.untold = []                                         # its own wait_for_run answered since
+    assert _aside(stub) == ""
+    assert "already read by this session" in _said(stub)
+
+
+def test_a_tasks_notification_is_not_owed_it_is_already_in_the_conversation(monkeypatch, capsys):
+    stub = _owing(Mcp(), monkeypatch, FakeLine(answers=["다른 얘기"]))
+    _note(stub, "b51wc35va", summary="Build the index")
+    assert stub._wake_notes, "the task's note is waiting for a turn"
+    _input(stub)                                            # the offer; they type something else
+    assert stub._runs_owed == [] and _aside(stub) == ""
+
+
+def test_a_watch_that_gave_up_is_said_to_the_model_once(monkeypatch, capsys):
+    stub = _owing(Mcp(), monkeypatch, FakeLine())
+    stub._watch_gone = "the MCP stopped answering"
+    aside = _aside(stub)
+    assert "stopped watching this session's runs (the MCP stopped answering)" in aside
+    assert "`wait_for_run`" in aside
+    assert _aside(stub) == ""
+
+
+def test_the_aside_goes_on_the_turn_after_the_page_has_shown_the_persons_own_line():
+    """Read from the loop itself: the page shows what the person typed, and
+    what the harness adds comes after that and before the turn is sent."""
+    import inspect
+    loop = inspect.getsource(Repl._run)
+    shown = loop.rindex("self.control.user(line, via)")
+    added = loop.index("aside = await self._owed_aside()")
+    sent = loop.rindex("await self._guarded_turn(line)")
+    assert shown < added < sent
+    assert 'line = f"{line}\\n\\n{aside}"' in loop
+
+
+def test_the_card_no_longer_says_the_model_was_not_told():
+    import inspect
+    card = inspect.getsource(Repl._offer_on_page)
+    assert "was not handed to the model" not in card
+    assert "a finished run is mentioned to the" in card

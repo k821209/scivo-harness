@@ -133,6 +133,14 @@ WAKE_OLD = 120.0
 # refuses every time and should stop being asked; a dropped pipe should not
 # cost the notification for a job that is still running.
 RUN_POLL_GIVE_UP = 3
+# A watch that lost its connection, or was thrown out of its loop, starts
+# again after this long, this many times, while a run of this session's may
+# still be open. It used to end for good and in silence, and the next run to
+# be submitted started a new one: a job that closed at 12:31 was announced at
+# 14:30, thirty seconds after the session's next submission (chung-fusili,
+# 2026-12-21, from that session's own log; feedback 56d06fefe210).
+RUN_WATCH_RETRY_SECONDS = 60.0
+RUN_WATCH_TRIES = 20
 
 # Typed at the offer, these mean "yes, pick it up". "확인" is in the list
 # because that is the word the user was already typing by hand to make the
@@ -527,6 +535,15 @@ class Repl:
         # can be checked again before it is acted on (`_still_news`), a CLI
         # task's cannot.
         self._run_notes: dict[str, dict] = {}
+        # Finished-run notices taken out of the queue without reaching the
+        # model: the owner typed something else, said "not now", or another
+        # turn began. A task's notification is in the conversation whatever
+        # happens to its offer; a run's is only ever on the screen, so these
+        # ride with the next turn (`_owed_aside`).
+        self._runs_owed: list[str] = []
+        # Set when the watch gave up with a run possibly still open, and said
+        # to the model once, with the next turn.
+        self._watch_gone = ""
         # Turns that have ended here, typed or not — so an offer answered
         # late can say how many ran while it waited.
         self._turns_ended = 0
@@ -784,16 +801,56 @@ class Repl:
         """
         from .scivo_mcp import connect
 
-        try:
-            shared = self.control._client if (self.control and self.control.active) else None
-            if shared is not None and await self._poll_runs(shared) == "done":
-                return
-            async with connect(self.session.config) as client:
-                await self._poll_runs(client)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — a convenience must not end a session
-            return
+        why = ""
+        for attempt in range(RUN_WATCH_TRIES):
+            if attempt:
+                await asyncio.sleep(RUN_WATCH_RETRY_SECONDS)
+            try:
+                shared = self.control._client if (self.control and self.control.active) else None
+                if shared is not None:
+                    # An exception on the page's connection is that connection
+                    # being gone, the same as three refusals: move to our own.
+                    # It used to end the watch outright.
+                    try:
+                        state = await self._poll_runs(shared)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        state, why = "lost", type(exc).__name__
+                    if state == "done":
+                        return
+                async with connect(self.session.config) as client:
+                    if await self._poll_runs(client) == "done":
+                        return
+                why = why or "the MCP stopped answering"
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — a convenience must not end a session
+                why = (f"{type(exc).__name__}: {exc}".strip(": "))[:120]
+            if attempt == 0:
+                Repl._watch_lost(self, why, again=True)
+        Repl._watch_lost(self, why, again=False)
+
+    def _watch_lost(self, why: str, again: bool) -> None:
+        """The watch stopped with a run of ours possibly still open: said, on
+        the terminal and the page, and — when it has given up — to the model.
+
+        Silence here is the failure. The row closes, the dashboard knows, and
+        the session goes on believing the job is running."""
+        minutes = int(RUN_WATCH_TRIES * RUN_WATCH_RETRY_SECONDS // 60)
+        if again:
+            line = (f"lost the watch on this session's runs ({why or 'no reason given'}) — trying "
+                    f"again every {int(RUN_WATCH_RETRY_SECONDS)}s; a run that finishes meanwhile is "
+                    "announced when the watch is back")
+        else:
+            line = (f"stopped watching this session's runs after {minutes} min of trying "
+                    f"({why or 'no reason given'}). A run that finishes now is NOT announced: "
+                    "ask for its state")
+            self._watch_gone = why or "no reason given"
+        print(ui.yellow(f"\n  ! {line}"), flush=True)
+        control = getattr(self, "control", None)
+        if control and control.active:
+            control.status(line, level="warn")
 
     async def _poll_runs(self, client) -> str:
         """One watch on one connection. "done": nothing of ours is open, or
@@ -1323,7 +1380,56 @@ class Repl:
         if getattr(self, "_wake_cli", None):
             self._wake_cli = set()
         self._wake.clear()
+        # That holds for a task: the CLI put its notification in the
+        # conversation. A finished RUN is ours — printed, and nowhere the model
+        # reads — so one taken here is owed until a turn carries it
+        # (`_delivered`, `_owed_aside`).
+        known = getattr(self, "_run_notes", None) or {}
+        owed = getattr(self, "_runs_owed", None)
+        if owed is not None:
+            owed.extend(note for note in notes if note in known and note not in owed)
         return notes
+
+    def _delivered(self, notes: list[str]) -> None:
+        """These notes are in the line of a turn that is starting: the model
+        is being told, so nothing is owed for them."""
+        owed = getattr(self, "_runs_owed", None)
+        if owed:
+            self._runs_owed = [note for note in owed if note not in notes]
+        known = getattr(self, "_run_notes", None)
+        if known:
+            for note in notes:
+                known.pop(note, None)
+
+    async def _owed_aside(self) -> str:
+        """What the harness adds to a turn somebody else started: this
+        session's own runs that finished and were never handed to the model,
+        and a watch that has stopped. "" when there is nothing.
+
+        Asked of the MCP first, like every other wake-up: a run the session
+        has read for itself since is not news, and is not said again."""
+        known = getattr(self, "_run_notes", None) or {}
+        owed = [note for note in (getattr(self, "_runs_owed", None) or []) if note in known]
+        self._runs_owed = []
+        if owed:
+            owed = await self._still_news(owed)
+        for note in owed:
+            known.pop(note, None)
+        parts = []
+        if owed:
+            parts.append("finished and not yet told to you — " + "; ".join(owed))
+        gone, self._watch_gone = getattr(self, "_watch_gone", ""), ""
+        if gone:
+            parts.append(f"the harness has stopped watching this session's runs ({gone}), so a run "
+                         "still open will finish unannounced — ask for its state "
+                         "(`wait_for_run`) before saying it is running or done")
+        if not parts:
+            return ""
+        return ("[scivo] Not typed by the user; the harness is adding what this session has not "
+                "been told about its own runs: " + ". Also: ".join(parts) + ". This is information "
+                "for this turn, not a new request: answer what was written above, say what "
+                "finished if that has not been said, and ask before starting work that was "
+                "waiting on it unless the message above already asks for it.")
 
     def _wake_line(self, notes: list[str], waited: float = 0.0, turns: int = 0) -> str:
         """What the automatic turn says. Prefixed, because it was not typed.
@@ -1357,9 +1463,10 @@ class Repl:
 
         One prompt does both jobs, so there is no second input channel to get
         wrong: a bare yes picks the work up, any other words become the turn
-        (which carries the notification just the same, since it is already in
-        the conversation), and an empty line declines. Whatever was half-typed
-        arrives as the default, so the offer cannot eat it either.
+        (which carries a task's notification just the same, since that is
+        already in the conversation; a finished run's is not, and is added to
+        that turn by `_owed_aside`), and an empty line declines. Whatever was
+        half-typed arrives as the default, so the offer cannot eat it either.
         """
         notes = self._consume_wake()
         what = _wake_summary(notes)
@@ -1394,6 +1501,7 @@ class Repl:
                 return None
             line = self._wake_line(notes, waited=waited,
                                    turns=getattr(self, "_turns_ended", 0) - turns_then)
+            Repl._delivered(self, notes)
             print(f"{prompt}{_wake_shown(notes)}  {ui.dim('[task]')}", flush=True)
             return line, "task"
         return reply, "terminal"
@@ -1436,7 +1544,8 @@ class Repl:
                  "description": "leave it — say something else when you want to"},
             ],
         }]}, set_aside="set aside — a message was typed instead of an answer. "
-                       "The notice was not handed to the model; ask about it when you want to."))
+                       "No turn was started for it; a finished run is mentioned to the "
+                       "model along with your message."))
 
         async def box_has_something() -> None:
             while self.control.messages.empty():
@@ -1485,6 +1594,7 @@ class Repl:
         """
         notes = self._consume_wake()
         line = self._wake_line(notes)
+        Repl._delivered(self, notes)
         print(f"{prompt}{_wake_shown(notes)}  {ui.dim('[task]')}", flush=True)
         return line
 
@@ -3244,6 +3354,17 @@ class Repl:
                     except EOFError:
                         break
 
+                    # After the page has shown the line as the person's: what
+                    # follows is ours, and is said to be.
+                    aside = await self._owed_aside()
+                    if aside:
+                        self._say(ui.dim("  · added for the session, not typed: its own "
+                                         "finished run(s) it had not been told about"))
+                        if self.control and self.control.active:
+                            self.control.status("added to this turn for the session: its own "
+                                                "finished run(s) it had not been told about",
+                                                level="info")
+                        line = f"{line}\n\n{aside}"
                     if not await self._guarded_turn(line):
                         break
         finally:
