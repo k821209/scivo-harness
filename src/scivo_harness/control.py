@@ -72,10 +72,15 @@ AGENT_PER_HOUR = 12        # messages taken in an hour; each one is a model turn
 # One message from an agent, where the owner is not asked about every call
 # (`/agents on`, `/agents noask`): this many tool calls and this long, then the
 # turn is ended and the agent told. The time spent waiting for the owner's
-# answer on a card is not counted. (The numbers are the harness's; the owner
-# asked for limits, 2026-12-21.)
-AGENT_TURN_CALLS = 100
-AGENT_TURN_SECONDS = 20 * 60
+# answer on a card is not counted. The owner asked for limits (2026-12-21);
+# the first numbers, 100 calls and 20 minutes, were the harness's. A turn
+# doing an implementation job reached the 20 minutes four seconds into its
+# report (feedback e379d444bb6f), and the owner set the time: "60분으로
+# 바꿔두자" (2026-12-22). The calls went up by the same factor, which is the
+# harness's doing: that turn had made about 75 in its 20 minutes, so 100
+# would have ended it at about 27 and the 60 would never have been reached.
+AGENT_TURN_CALLS = 300
+AGENT_TURN_SECONDS = 60 * 60
 AGENT_STALE_MS = 15 * 60 * 1000    # older than this when it is read: not run
 AGENT_REPLY = 20_000       # characters of the session's answer that go back
 # What a tool's name looks like, for the one place a name leaves the log: the

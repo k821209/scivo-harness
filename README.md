@@ -969,10 +969,12 @@ that hold this session's own settings (`.scivo/settings.json`,
 `providers.toml`, `agents.json`, `.claude/settings*.json`, `~/.config/scivo`).
 
 **Limits** (also in a `noask` turn — wherever not every call is put to the
-owner): one message may make `AGENT_TURN_CALLS` (100) tool calls and run
-`AGENT_TURN_SECONDS` (20 minutes), then the turn is ended and the agent told.
-Time in which a card is up for the owner is not counted. The numbers are the
-harness's; a model with a smaller limit of its own keeps it.
+owner): one message may make `AGENT_TURN_CALLS` (300) tool calls and run
+`AGENT_TURN_SECONDS` (60 minutes), then the turn is ended and the agent told
+which limit it was, with what the session had written by then. At three
+quarters of the time the model is told, once, to write its reply. Time in
+which a card is up for the owner is not counted. A model with a smaller limit
+of its own keeps it.
 
 **What this is not.** It is not a sandbox. A command the owner allowed runs
 with their whole account: a test the agent has just edited can delete, post or
