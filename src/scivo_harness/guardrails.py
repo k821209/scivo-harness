@@ -952,6 +952,11 @@ class Guardrails:
         self.looping: str | None = None
         # Why the turn is being ended, in words for the person watching.
         self.stop_reason = ""
+        # Something the turn is to be told once, on its next call that nothing
+        # else has a word on (`on_any_tool`); and whether the clock of an
+        # agent's message has said its piece this turn.
+        self.turn_note = ""
+        self.time_told = False
         # Every call made this turn. A write that was already made, the same
         # way, has changed nothing the second time.
         self.calls: set[tuple[str, str]] = set()
@@ -1278,6 +1283,8 @@ class Guardrails:
         self.repeats.clear()
         self.looping = None
         self.stop_reason = ""
+        self.turn_note = ""
+        self.time_told = False
         self.calls.clear()
         self.outputs.clear()
         self.returned.clear()
@@ -1547,7 +1554,16 @@ class Guardrails:
         verdict = self._judge(payload, tool_use_id, name, key)
         # The three-quarters note rides on a call that is otherwise fine; a
         # refusal says more and wins.
-        return verdict or budget or {}
+        said = verdict or budget
+        if said:
+            return said
+        # Something the turn has to be told once, by whoever set it (the
+        # clock of an agent's message). It waits for a call nothing else has
+        # a word on, and is handed over once.
+        if self.turn_note:
+            note, self.turn_note = self.turn_note, ""
+            return _note(note)
+        return {}
 
     def _judge(self, payload: Any, tool_use_id: str | None, name: str,
                key: tuple[str, str]) -> dict[str, Any]:

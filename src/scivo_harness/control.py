@@ -1836,7 +1836,8 @@ class Control:
         self._replies[mid] = said
         self._wake.set()
 
-    def agent_answered(self, mid: str, error: str | None = None) -> None:
+    def agent_answered(self, mid: str, error: str | None = None,
+                       ended_by: str | None = None) -> None:
         """The turn an agent's message started is over: its answer goes back.
 
         The answer is the last thing the session said after it started on the
@@ -1845,7 +1846,15 @@ class Control:
         (`is_own_line`): "context 70%  (210,555 of 300,000 tokens)" comes
         after every answer, and went back in place of two of them (feedback
         f53a86a70def, 2026-12-16). A picture the page shows inline is named,
-        not sent. `error` is for a turn that never ran."""
+        not sent. `error` is for a turn that never ran.
+
+        `ended_by` is the harness's own sentence for a turn it ended — the
+        time or the call limit for one agent's message, the loop breaker.
+        Without it the agent read `why: the turn ended early (tool_use)`, the
+        model's last stop reason, over a report cut mid-word, and took the
+        reply for one that had been captured badly (feedback e379d444bb6f).
+        The session goes on after such a turn, and the reply says so: `done`
+        is about this message, not about the session."""
         held = self._agent_open.pop(mid, None)
         if held is None:
             return
@@ -1865,9 +1874,22 @@ class Control:
             lambda m: f"[image: {m.group(1)}]" if m.group(1) else "[image]", text).strip()
         if len(text) > AGENT_REPLY:
             text = text[:AGENT_REPLY] + f"\n\n…[cut: the reply was longer than {AGENT_REPLY} characters]"
-        if failed or not text:
+        # What an agent can do about a turn that was cut: nothing is lost in
+        # the session, which still holds the work, so asking again gets it.
+        rest = ("the session is still running and holds what it did: send another message "
+                "to have it report or go on")
+        if ended_by:
+            cut = ("The text is what it had written when it was ended, and may be cut "
+                   "mid-sentence" if text else "It had written nothing for you by then")
             self._reply(mid, "stopped", text=text,
-                        why=failed or "the turn ended without the session saying anything")
+                        why=f"the harness ended the turn: {ended_by}. {cut}; {rest}.")
+        elif failed:
+            more = (f" — the text is what had been written by then and may be cut; {rest}"
+                    if not error else "")
+            self._reply(mid, "stopped", text=text, why=failed + more)
+        elif not text:
+            self._reply(mid, "stopped", text=text,
+                        why="the turn ended without the session saying anything")
         else:
             self._reply(mid, "answered", text=text)
 

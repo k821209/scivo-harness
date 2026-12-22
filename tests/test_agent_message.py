@@ -296,6 +296,55 @@ def test_the_reply_is_the_last_thing_the_session_said_in_that_turn():
     assert said["from"] == "talon" and said["sid"] == "s1"
 
 
+# Feedback e379d444bb6f (2026-12-22). An agent's message started a turn that
+# ran 118 tool events and was ended at 1,201.6 s by the 20-minute limit for
+# one such message, four seconds into writing its report. The owner's screen
+# said so ("stopped: a turn started by a message from agent … ran for 20
+# minutes"). What the agent read was 365 characters ending mid-word and
+# `why: the turn ended early (tool_use)` — the model's last stop reason, which
+# says nothing about who ended the turn or that the text was cut. The agent
+# took it for a reply that had been captured badly.
+
+LIMIT = 'a turn started by a message from agent "talon" ran for 20 minutes — the limit for one such message'
+
+
+def test_a_turn_a_limit_ended_says_which_limit_and_that_the_text_was_cut():
+    c = make()
+    intake(c, agent("a1", "implement A to G and report"))
+    c.messages.get_nowait()
+    c.delta("Working."); c.tool("Bash", "make")
+    c.delta("| `animkit.py` | new | A — the render's house machi")
+    c.result(61, 0.0, 0.0, error="tool_use")
+    c.agent_answered("a1", ended_by=LIMIT)
+    said = reply(c, "a1")
+    assert said["state"] == "stopped"
+    assert said["text"].endswith("house machi")
+    assert "20 minutes" in said["why"] and "limit" in said["why"]
+    assert "cut" in said["why"] and "another message" in said["why"]
+    assert "still running" in said["why"]
+    assert "tool_use" not in said["why"]            # the model's stop reason explains nothing here
+
+
+def test_a_turn_a_limit_ended_is_stopped_even_when_no_error_was_recorded():
+    c = make()
+    intake(c, agent("a1", "go"))
+    c.messages.get_nowait()
+    c.delta("Half a rep"); c.result(3, 0.0, 0.0)
+    c.agent_answered("a1", ended_by=LIMIT)
+    assert reply(c, "a1")["state"] == "stopped"
+
+
+def test_a_turn_that_ended_early_for_another_reason_says_the_text_may_be_cut():
+    c = make()
+    intake(c, agent("a1", "go"))
+    c.messages.get_nowait()
+    c.delta("Half a rep"); c.result(3, 0.0, 0.0, error="tool_use")
+    c.agent_answered("a1")
+    why = reply(c, "a1")["why"]
+    assert why.startswith("the turn ended early (tool_use)")
+    assert "may be cut" in why and "still running" in why
+
+
 def test_a_line_the_harness_prints_after_the_answer_is_not_the_answer():
     """Reported 2026-12-16 (feedback f53a86a70def): the reply was the one line
     "context 70%  (210,555 of 300,000 tokens)", which the session prints once
@@ -524,6 +573,7 @@ class Turns:
         self.modes: list[str] = []
         self.ran: list[tuple[str, str, str]] = []      # (line, mode the CLI is in, guest)
         self.answered: list[str] = []
+        self.ended: list = []                          # what ended each turn, if a guard did
         self.said: list[str] = []
         self._agent_now = {"text": "/update", "agent": "talon", "mid": "a1"}
         approver = P.Approvals()
@@ -543,10 +593,14 @@ class Turns:
                 outer.modes.append(mode)
         self.client = Client()
         self.control = types.SimpleNamespace(
-            active=True, agent_answered=lambda mid, error=None: self.answered.append((mid, error)),
+            active=True, agent_answered=self._answered,
             status=lambda text, level="info": self.said.append(text))
         self._say = self.said.append
         self._agent_turn = R.Repl._agent_turn.__get__(self)
+
+    def _answered(self, mid, error=None, ended_by=None):
+        self.answered.append((mid, error))
+        self.ended.append(ended_by)
 
     async def _guarded_turn(self, line):
         self.ran.append((line, self.modes[-1] if self.modes else self.mode, self.approver.guest))

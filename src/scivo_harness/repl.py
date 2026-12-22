@@ -283,11 +283,39 @@ async def agent_clock(rails: Any, name: str, seconds: float | None = None, tick:
         await asyncio.sleep(tick)
         if not ui.prompt_open:
             ran += tick
-    if not rails.looping:
-        rails.looping = "time"
-        rails.stop_reason = (f"a turn started by a message from agent \"{name}\" ran for "
-                             f"{int(limit // 60)} minutes — the limit for one such message")
-        rails.stop_hint = "What it had done is in the conversation. The agent can send another message."
+        agent_clock_at(rails, name, ran, limit)
+
+
+# The share of an agent's message's time after which the model is told how
+# much is left — the same share at which it is told about its tool calls
+# (`guardrails.BUDGET_WARN_AT`).
+AGENT_TIME_WARN_AT = 0.75
+
+
+def agent_clock_at(rails: Any, name: str, ran: float, limit: float) -> None:
+    """What the clock does when the turn has run `ran` of its `limit` seconds.
+
+    At three quarters the model is told, once. It was told at the start that
+    one message gets so long, and has no clock: a turn spent nineteen of its
+    twenty minutes working and was ended four seconds into writing its report,
+    so the agent that had asked read 365 characters ending mid-word (feedback
+    e379d444bb6f). At the limit the turn is ended."""
+    if ran >= limit:
+        if not rails.looping:
+            rails.looping = "time"
+            rails.stop_reason = (f"a turn started by a message from agent \"{name}\" ran for "
+                                 f"{int(limit // 60)} minutes — the limit for one such message")
+            rails.stop_hint = "What it had done is in the conversation. The agent can send another message."
+        return
+    if ran >= limit * AGENT_TIME_WARN_AT and not getattr(rails, "time_told", False):
+        rails.time_told = True
+        rails.turn_note = (
+            f"This turn was started by a message from agent \"{name}\" and has run "
+            f"{int(ran // 60)} of the {int(limit // 60)} minutes one such message gets. At "
+            f"{int(limit // 60)} minutes it is ended whatever it is doing, and what you have "
+            "written by then is all that agent reads. Start nothing new: write your reply now "
+            "— what is done, what is not, and what the next message should ask for. The agent "
+            "can send another message for the rest.")
 
 
 def agent_frame(name: str, text: str, asks: bool = True, excess_only: bool = False) -> str:
@@ -2344,7 +2372,16 @@ class Repl:
                     self._say(ui.red(f"\n  permissions: could not go back to {self.mode} after the "
                                      f"agent's turn ({exc}) — the session is in default, and asks\n"))
                     self.mode = "default"
-            self.control.agent_answered(mid)
+            # A turn a guard ended (its time, its calls, a loop) is reported
+            # to the agent in the guard's words, which stay on the rails until
+            # the next turn begins.
+            label = getattr(rails, "looping", None)
+            ended_by = None
+            if label:
+                ended_by = (getattr(rails, "stop_reason", "")
+                            or f"{label} was called the same way "
+                               f"{guardrails.SAME_CALL_STOP} times in this turn")
+            self.control.agent_answered(mid, ended_by=ended_by)
 
     # ---------------------------------------------------------------- notify
 

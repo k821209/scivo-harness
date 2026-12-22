@@ -455,6 +455,68 @@ def test_the_clock_stops_a_turn_that_runs_too_long_and_not_one_waiting_for_its_o
     assert not held.looping and held.stop_reason == ""
 
 
+# Feedback e379d444bb6f: the model is told at the start that a message gets
+# twenty minutes, and has no clock. The turn that was cut had spent nineteen
+# of them working and was four seconds into its report.
+
+def test_the_model_is_told_once_when_three_quarters_of_the_time_is_gone():
+    rails = G.Guardrails()
+    R.agent_clock_at(rails, "talon", ran=600, limit=1200)
+    assert not rails.turn_note and not rails.looping
+    R.agent_clock_at(rails, "talon", ran=900, limit=1200)
+    note = rails.turn_note
+    assert "15 of the 20 minutes" in note and "talon" in note
+    assert "write your reply now" in note
+    assert not rails.looping
+    rails.turn_note = ""                                   # as if it had been handed over
+    R.agent_clock_at(rails, "talon", ran=1000, limit=1200)
+    assert rails.turn_note == ""                           # once
+    R.agent_clock_at(rails, "talon", ran=1200, limit=1200)
+    assert rails.looping == "time" and "20 minutes" in rails.stop_reason
+
+
+def test_the_note_rides_on_the_next_call_that_is_allowed_and_only_that_one():
+    rails = G.Guardrails()
+    rails.new_turn()
+    rails.turn_note = "fifteen of twenty minutes"
+    first = asyncio.run(rails.on_any_tool({"tool_name": "Read", "tool_input": {"file_path": "/x/a"}}, "t1", None))
+    assert "fifteen of twenty" in first["hookSpecificOutput"]["additionalContext"]
+    second = asyncio.run(rails.on_any_tool({"tool_name": "Read", "tool_input": {"file_path": "/x/b"}}, "t2", None))
+    assert "fifteen of twenty" not in str(second)
+
+
+def test_a_new_turn_starts_with_no_note_left_from_the_last():
+    rails = G.Guardrails()
+    R.agent_clock_at(rails, "talon", ran=900, limit=1200)
+    assert rails.turn_note
+    rails.new_turn()
+    assert rails.turn_note == ""
+    R.agent_clock_at(rails, "talon", ran=900, limit=1200)   # the next message is told again
+    assert rails.turn_note
+
+
+def test_the_reply_carries_the_reason_a_guard_ended_the_turn():
+    """`_agent_turn` hands the guard's own sentence to the reply."""
+    def run(looping, reason):
+        t = eased()
+        inner = t._guarded_turn
+
+        async def guarded(line):
+            t.rails.looping, t.rails.stop_reason = looping, reason
+            return await inner(line)
+        t._guarded_turn = guarded
+        asyncio.run(t._agent_turn())
+        return t.ended
+
+    assert run("time", "ran for 20 minutes — the limit for one such message") == [
+        "ran for 20 minutes — the limit for one such message"]
+    # The loop breaker names a tool and leaves the sentence to whoever reports it.
+    (said,) = run("list_todos", "")
+    assert "list_todos" in said and "the same way" in said
+    # A turn no guard ended says nothing of the kind.
+    assert run(None, "") == [None]
+
+
 def test_the_numbers_are_said_where_the_owner_sets_the_switch(capsys):
     t = types.SimpleNamespace(
         session=types.SimpleNamespace(config=types.SimpleNamespace(root=None)),
