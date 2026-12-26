@@ -463,7 +463,8 @@ def test_the_replies_are_written_to_the_page_store_and_kept_until_they_are():
     left, after, wrote = asyncio.run(main())
     assert "a1" in left and after == {}
     (w,) = wrote
-    assert (w["collection"], w["doc_id"], w["data"]["state"]) == ("content", "reply-a1", "waiting")
+    # Its own collection since 2026-12-27: `content` is cleared by the next session.
+    assert (w["collection"], w["doc_id"], w["data"]["state"]) == (C.REPLIES, "reply-a1", "waiting")
     assert w["data"]["doc"] == "reply" and w["data"]["mid"] == "a1"
 
 

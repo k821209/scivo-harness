@@ -83,6 +83,26 @@ AGENT_TURN_CALLS = 300
 AGENT_TURN_SECONDS = 60 * 60
 AGENT_STALE_MS = 15 * 60 * 1000    # older than this when it is read: not run
 AGENT_REPLY = 20_000       # characters of the session's answer that go back
+# The answer is the last thing the session said in the turn. What it said
+# before that in the same turn goes back beside it, up to this much, nearest
+# first kept: a report written in two pieces, or one followed by a tool call
+# and a closing line, came back as its tail (feedback 1fde65ce1056).
+AGENT_EARLIER = 40_000
+# Where a reply is kept: a collection of the page that a session taking the
+# page over does NOT clear. Until 2026-12-27 it was a document of `content`,
+# and went with the log of the session that wrote it — an agent that came
+# back for its answer after the session had been replaced found nothing.
+REPLIES = "replies"
+CLEARED_AT_START = ("content", "responses", "media")
+# How long an answer is kept, and how many a page keeps. The owner approved
+# keeping them through a change of session ("추천대로", 2026-12-27); the two
+# numbers are the harness's.
+REPLY_KEEP_MS = 7 * 24 * 3600 * 1000
+REPLY_KEEP = 30
+REPLY_OVER = frozenset({"answered", "stopped", "cancelled", "refused", "not_read"})
+REPLY_FIELDS = ("doc", "mid", "sid", "state", "from", "at", "text", "why", "earlier",
+                "before", "closed_by")
+_MID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # What a tool's name looks like, for the one place a name leaves the log: the
 # head says which tool a waiting approval is about. Anything else that reached
 # that argument is left off the head, not copied to it.
@@ -622,6 +642,29 @@ def agents_setting(root: Any) -> bool:
     return isinstance(said, dict) and said.get("on") is True
 
 
+def agents_why(root: Any) -> str | None:
+    """Why this project's sessions take no agents' messages, in one word; None
+    where they do.
+
+    "never" — there is no switch file; "off" — it is the owner's and does not
+    say on; "held" — git tracks it and nobody on this machine said yes to it
+    as it reads now, so it is not applied; "unknown" — it is inside a
+    repository and git could not be asked. The last two are a switch its
+    owner may believe is on (feedback 1fde65ce1056: a session started taking
+    nothing, on a project left at `/agents noask`, and said nothing)."""
+    if root is None:
+        return "never"
+    try:
+        where = folder_trust.standing(root, AGENTS_FILE)
+    except Exception:  # noqa: BLE001
+        return "off"
+    if where == "absent":
+        return "never"
+    if where in ("came", "unknown"):
+        return "held" if where == "came" else "unknown"
+    return None if agents_setting(root) else "off"
+
+
 def agents_asks(root: Any) -> bool:
     """Whether the owner is asked before an agent's message is acted on.
 
@@ -671,6 +714,30 @@ def set_agents(root: Any, on: bool, ask: Any = True) -> None:
     # Set at the session's prompt by its owner: their yes to these words, and
     # to no others — a file git tracks is read only as it was last set here.
     folder_trust.accept(path)
+
+
+def _said_earlier(pieces: list[str]) -> tuple[list[str], dict | None]:
+    """(what goes back of the things a session said before its last in a
+    turn, and how much there was): the nearest to the answer are kept, whole,
+    up to `AGENT_EARLIER` characters; where even the nearest is longer than
+    that, its start is kept and it says it was cut."""
+    if not pieces:
+        return [], None
+    kept: list[str] = []
+    room = AGENT_EARLIER
+    for piece in reversed(pieces):
+        if len(piece) > room:
+            if not kept:
+                kept.append(piece[:AGENT_EARLIER]
+                            + f"\n\n…[cut: this was longer than {AGENT_EARLIER} characters]")
+            break
+        kept.append(piece)
+        room -= len(piece)
+    kept.reverse()
+    before = {"said": len(pieces), "chars": sum(map(len, pieces))}
+    if len(kept) < len(pieces):
+        before["left_out"] = len(pieces) - len(kept)
+    return kept, before
 
 
 _NOT_A_NAME = None         # compiled lazily, once
@@ -881,6 +948,10 @@ def _rejects_since_seq(error: Any) -> bool:
         ("unexpected", "unknown", "extra", "not permitted", "validation", "invalid"))
 
 
+def _is_time(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -1023,9 +1094,17 @@ class Control:
     _listen_misses: int = 0
     _listen_why: str = ""
     _started: int = 0
-    # Set by the REPL: True while a turn is running, so a message arriving now
-    # is queued rather than answered.
-    waiting: bool = False
+    # When the turn that is running began, or None: `waiting`, which the REPL
+    # sets, reads and writes this.
+    _turn_since: int | None = None
+    _head_turn: int | None = None
+    # Why agents' messages are not taken, as read when the session started.
+    _agents_why: str | None = None
+    _head_agents_why: str | None = None
+    # Replies of earlier sessions to write back after the page is cleared, and
+    # whether an agent has been writing to this page at all.
+    _kept_replies: list = field(default_factory=list)
+    _agents_wrote: bool = False
     _head_chunks: int = -1
     # What the head last told the page about our own rhythm. A change in
     # either is written at once: a head still promising a beat every five
@@ -1376,7 +1455,11 @@ class Control:
                 # typed at a session that had stopped is the one thing in
                 # there nobody has seen yet.
                 await self._collect_unread(link)
+                # And the answers agents were given by earlier sessions: kept,
+                # where the log they sat beside is not.
+                await self._keep_replies(link)
                 await self._clear_previous_sessions(link)
+                await self._put_kept_replies(link)
                 if displaced is not None:
                     await self._tell_displaced(link, displaced)
                 return link
@@ -1501,11 +1584,109 @@ class Control:
         # "media" last: the videos an earlier session uploaded go with its
         # log (the records, and with an MCP that has `put_page_media`, the
         # files), and an MCP that refuses the name has still done the rest.
-        for collection in ("content", "responses", "media"):
+        for collection in CLEARED_AT_START:
             try:
                 await self._call("clear_page_data", pub_id=link.pub_id, collection=collection)
             except Exception:  # noqa: BLE001
                 return
+
+    async def _keep_replies(self, link: Link) -> None:
+        """What earlier sessions on this page told agents is kept through the
+        change of session; what they had not finished is closed, saying so.
+
+        A reply is `replies/reply-<id>`, which the clear below leaves alone.
+        Three things are done to the ones of earlier sessions: one still
+        "waiting" or "working" is closed — nobody is left to move it; one
+        older than a week, or beyond the newest thirty, is removed; and a
+        message that has no reply here is given one. That last is a message
+        no session ever saw, or one a harness from before 2026-12-27 answered
+        in the log — so the log is read for it, and only then: it is the
+        whole transcript, and most starts have nothing to look for in it.
+
+        Never the reason a session fails to start, and a store that could not
+        be read is not "there were none": nothing is removed on it."""
+        self._kept_replies, self._agents_wrote = [], False
+        try:
+            listed = await self._call("list_responses", pub_id=link.pub_id, collection=REPLIES)
+            if not listed.ok:
+                return
+            now = _now_ms()
+            found: dict[str, dict] = {}
+            for doc in listed.items:
+                if (isinstance(doc, dict) and doc.get("doc") == "reply"
+                        and isinstance(doc.get("mid"), str) and _MID.fullmatch(doc["mid"])
+                        and doc.get("sid") and doc.get("sid") != self.sid):
+                    found[doc["mid"]] = {"here": True, "doc": doc}
+            sent = await self._call("list_responses", pub_id=link.pub_id)
+            unanswered: dict[str, dict] = {}
+            for doc in (sent.items if sent.ok else []):
+                if (isinstance(doc, dict) and doc.get("doc") == AGENT
+                        and isinstance(doc.get("id"), str) and _MID.fullmatch(doc["id"])
+                        and doc.get("sid") and doc.get("sid") != self.sid
+                        and doc["id"] not in found):
+                    unanswered[doc["id"]] = doc
+            if unanswered:
+                logged = await self._call("list_responses", pub_id=link.pub_id,
+                                          collection="content")
+                for doc in (logged.items if logged.ok else []):
+                    if (isinstance(doc, dict) and doc.get("doc") == "reply"
+                            and doc.get("mid") in unanswered and doc.get("sid") != self.sid):
+                        found[doc["mid"]] = {"here": False, "doc": doc}
+                        del unanswered[doc["mid"]]
+                for mid, doc in unanswered.items():
+                    found[mid] = {"here": False, "doc": {
+                        "doc": "reply", "mid": mid, "sid": str(doc["sid"]), "state": "sent",
+                        "from": agent_name(doc.get("from")),
+                        "at": doc["sent"] if _is_time(doc.get("sent")) else now}}
+            rows = []
+            for mid, held in found.items():
+                doc = {k: held["doc"][k] for k in REPLY_FIELDS if k in held["doc"]}
+                write = not held["here"]
+                if doc.get("state") not in REPLY_OVER:
+                    old = doc.get("sid")
+                    if doc.get("state") == "working":
+                        doc["state"] = "stopped"
+                        doc["why"] = (
+                            f"the session this was sent to ({old}) was replaced by another "
+                            f"({self.sid}) while it was working on it. What it did is in the "
+                            "project, not in this reply, and the new session is a different "
+                            "conversation: ask it what was done, or send the message again.")
+                    else:
+                        doc["state"] = "not_read"
+                        doc["why"] = (
+                            f"the session this was sent to ({old}) was replaced by another "
+                            f"({self.sid}) before it started on this message, so it was never "
+                            "read. Send it again if it still matters.")
+                    doc["at"], doc["closed_by"], write = now, self.sid, True
+                at = doc["at"] if _is_time(doc.get("at")) else 0
+                rows.append((at, mid, doc, write, held["here"]))
+            rows.sort(key=lambda row: row[0], reverse=True)
+            for n, (at, mid, doc, write, here) in enumerate(rows):
+                if n >= REPLY_KEEP or now - at > REPLY_KEEP_MS:
+                    if here:
+                        await self._call("clear_page_data", pub_id=link.pub_id,
+                                         collection=REPLIES, doc_id=f"reply-{mid}")
+                    continue
+                self._agents_wrote = True
+                if write:
+                    self._kept_replies.append(doc)
+        except Exception:  # noqa: BLE001 — never the reason a session fails to start
+            self._kept_replies = []
+
+    async def _put_kept_replies(self, link: Link) -> None:
+        """After the clear: the replies `_keep_replies` closed or carried
+        over. One that cannot be written is said in the page's errors and
+        does not stop the start."""
+        kept, self._kept_replies = self._kept_replies, []
+        for doc in kept:
+            try:
+                outcome = await self._call("put_page_data", pub_id=link.pub_id,
+                                           collection=REPLIES, doc_id=f"reply-{doc['mid']}",
+                                           data=doc)
+                if not outcome.ok:
+                    self.errors.append(f"reply {doc['mid']} (kept): {outcome.error}")
+            except Exception as exc:  # noqa: BLE001
+                self.errors.append(f"reply {doc.get('mid')} (kept): {exc}")
 
     async def _retire_passcodes(self, link: Link, state_path: Path) -> None:
         """Clear the codes issued before the dashboard could sign the owner in.
@@ -1619,6 +1800,35 @@ class Control:
         self.agents_ok = agents_setting(root)
         self.agents_ask = agents_asks(root)
         self.agents_asking = agents_asking(root)
+        self._agents_why = agents_why(root)
+
+    @property
+    def waiting(self) -> bool:
+        """Set by the REPL: True while a turn is running, so a message
+        arriving now is queued rather than answered. The head says since
+        when (`turn_since`): an agent that wrote to this session could not
+        tell a long render from a session doing nothing (feedback
+        1fde65ce1056), and a turn that begins or ends is written at once."""
+        return self._turn_since is not None
+
+    @waiting.setter
+    def waiting(self, on: bool) -> None:
+        if on:
+            if self._turn_since is None:
+                self._turn_since = _now_ms()
+        else:
+            self._turn_since = None
+        self._wake.set()
+
+    def _turn_said(self) -> bool:
+        return self._turn_since == self._head_turn
+
+    @property
+    def _why_off(self) -> str | None:
+        """The one word the head gives for agents' messages not being taken.
+        As read at the start; a session turned off at its own prompt since
+        is "off", and one turned on says nothing."""
+        return None if self.agents_ok else (self._agents_why or "off")
 
     @property
     def agents_unasked(self) -> bool:
@@ -1641,7 +1851,8 @@ class Control:
         agents? The connector reads it there before it writes."""
         return (bool(self.agents_ok) == self._head_agents
                 and (not self.agents_unasked) == self._head_agents_ask
-                and self._asking == self._head_agents_asking)
+                and self._asking == self._head_agents_asking
+                and self._why_off == self._head_agents_why)
 
     def say_agents(self) -> None:
         """Said once when the page comes up in a project left at
@@ -1660,6 +1871,30 @@ class Control:
                         "asking you; deleting, installing, pushing, sending out and leaving "
                         "the project are asked. `/agents ask` asks about everything, "
                         "`/agents off` shuts them out.")
+        elif not self.agents_ok:
+            # Off is the ordinary state and is not announced. Two cases are:
+            # a switch its owner may believe is on, and a page an agent has
+            # been writing to — its next message is refused, and the owner
+            # would otherwise learn of it from the agent.
+            why = self._why_off
+            file = f"`{AGENTS_FILE}` in {getattr(self.config, 'root', None)}"
+            again = "`/agents on` (or `noask`) here"
+            if why == "held":
+                self.status(f"agents: off — {file} is in this project's git repository and "
+                            "nobody on this machine has said yes to it as it reads now, so it "
+                            f"is not applied and no agent's message is taken. {again} sets it, "
+                            "and is that yes.", level="warn")
+            elif why == "unknown":
+                self.status(f"agents: off — git could not be asked whether {file} came with "
+                            "the repository, so it is not applied and no agent's message is "
+                            f"taken. {again} sets it.", level="warn")
+            elif self._agents_wrote:
+                self.status("agents: off in this session, though an agent has been writing to "
+                            f"this project's session page — {file} "
+                            + ("is not there. Was this session started in another folder than "
+                               "the one before it? " if why == "never" else "says off. ")
+                            + f"{again} takes their messages again; until then each is refused "
+                            "and its sender is told.", level="warn")
 
     def _web_waits(self, held: Held) -> None:
         """Nobody is at the prompt to take this message: the page draws it as
@@ -1825,7 +2060,8 @@ class Control:
         self._hold_web(held)
 
     def _reply(self, mid: str, state: str, text: str = "", why: str = "",
-               name: str = "") -> None:
+               name: str = "", earlier: list | None = None,
+               said_before: dict | None = None) -> None:
         """What the agent that sent `mid` reads back (`read_session_reply`):
         one document beside the log, rewritten as the message moves — waiting,
         working, then answered / stopped / cancelled / refused / not_read. It
@@ -1837,6 +2073,10 @@ class Control:
             said["text"] = text
         if why:
             said["why"] = why
+        if earlier:
+            said["earlier"] = earlier
+        if said_before:
+            said["before"] = said_before
         self._replies_said[mid] = said
         self._replies[mid] = said
         self._wake.set()
@@ -1864,19 +2104,26 @@ class Control:
         if held is None:
             return
         self.end_assistant()
-        text, failed = "", error
+        spoken, failed = [], error
         start = held.index + 1 if held.index is not None else len(self.events)
         for event in self.events[start:]:
             if (event.get("kind") == "assistant" and not is_own_line(event)
                     and str(event.get("text") or "").strip()):
-                text = str(event["text"])
+                spoken.append(str(event["text"]))
             elif event.get("kind") == "result" and event.get("error") and not failed:
                 failed = f"the turn ended early ({event['error']})"
         global _DATA_PICTURE
         if _DATA_PICTURE is None:
             _DATA_PICTURE = re.compile(r"!\[([^\]]*)\]\((?:data:|#scivo-)[^)]*\)")
-        text = _DATA_PICTURE.sub(
-            lambda m: f"[image: {m.group(1)}]" if m.group(1) else "[image]", text).strip()
+        spoken = [_DATA_PICTURE.sub(
+            lambda m: f"[image: {m.group(1)}]" if m.group(1) else "[image]", piece).strip()
+            for piece in spoken]
+        text = spoken[-1] if spoken else ""
+        # The answer is the last of them. The others are what the session said
+        # on the way — and, where a report was written in pieces or followed
+        # by one more tool call, the part of the answer that came first.
+        earlier, before = _said_earlier([piece for piece in spoken[:-1] if piece])
+        more = {"earlier": earlier, "said_before": before}
         if len(text) > AGENT_REPLY:
             text = text[:AGENT_REPLY] + f"\n\n…[cut: the reply was longer than {AGENT_REPLY} characters]"
         # What an agent can do about a turn that was cut: nothing is lost in
@@ -1886,17 +2133,17 @@ class Control:
         if ended_by:
             cut = ("The text is what it had written when it was ended, and may be cut "
                    "mid-sentence" if text else "It had written nothing for you by then")
-            self._reply(mid, "stopped", text=text,
+            self._reply(mid, "stopped", text=text, **more,
                         why=f"the harness ended the turn: {ended_by}. {cut}; {rest}.")
         elif failed:
-            more = (f" — the text is what had been written by then and may be cut; {rest}"
-                    if not error else "")
-            self._reply(mid, "stopped", text=text, why=failed + more)
+            cut_note = (f" — the text is what had been written by then and may be cut; {rest}"
+                        if not error else "")
+            self._reply(mid, "stopped", text=text, why=failed + cut_note, **more)
         elif not text:
-            self._reply(mid, "stopped", text=text,
+            self._reply(mid, "stopped", text=text, **more,
                         why="the turn ended without the session saying anything")
         else:
-            self._reply(mid, "answered", text=text)
+            self._reply(mid, "answered", text=text, **more)
 
     def delta(self, text: str) -> None:
         if not self.active or not text:
@@ -2207,6 +2454,8 @@ class Control:
         self._head_agents = bool(self.agents_ok)
         self._head_agents_ask = not self.agents_unasked
         self._head_agents_asking = self._asking
+        self._head_agents_why = self._why_off
+        self._head_turn = self._turn_since
         self._head_context = dict(self.context) if isinstance(self.context, dict) else None
         await self._call("put_page_data", pub_id=self.link.pub_id, collection="content",
                          doc_id="head", data={
@@ -2276,6 +2525,15 @@ class Control:
                              # is `/agents on` — edits inside the project and
                              # commands allowed before run unasked.
                              "agents_asking": self._head_agents_asking,
+                             # One word for why none is taken — "never",
+                             # "off", "held" (the switch came with the
+                             # repository and was not accepted here),
+                             # "unknown" — or None where they are.
+                             "agents_why": self._head_agents_why,
+                             # When the turn that is running began, or None
+                             # for no turn. A head without the key is a
+                             # harness that does not say.
+                             "turn_since": self._head_turn,
                              # How full the context was at the end of
                              # the last turn, and when that was. None: not
                              # measured — which a reader must not take for
@@ -2355,7 +2613,7 @@ class Control:
             return False
         for mid, said in list(self._replies.items()):
             outcome = await self._call("put_page_data", pub_id=self.link.pub_id,
-                                       collection="content", doc_id=f"reply-{mid}", data=said)
+                                       collection=REPLIES, doc_id=f"reply-{mid}", data=said)
             if outcome.ok:
                 # Only if nothing newer was said about it while this was out.
                 if self._replies.get(mid) is said:
@@ -2530,6 +2788,9 @@ class Control:
                     or self._queued() != getattr(self, "_head_queued", [])
                     # Agents were let in, or shut out: the connector reads it.
                     or not self._agents_said()
+                    # A turn began or ended: an agent waiting on this
+                    # session reads it here.
+                    or not self._turn_said()
                     # The context was measured again — at the end of
                     # a turn, which is when the beat goes slow.
                     or self.context != getattr(self, "_head_context", None)

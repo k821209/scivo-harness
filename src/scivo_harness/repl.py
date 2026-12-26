@@ -364,9 +364,12 @@ def agent_frame(name: str, text: str, asks: bool = True, excess_only: bool = Fal
             "message: say in your reply what you would do, and leave it for the user.\n")
     return (
         whose + may
-        + "Your final message of this turn is what that agent reads as the reply, and it is all "
-        "it reads — write it to stand on its own, and do not repeat to it what the user has "
-        "said in this session unless the request needs it.]\n\n"
+        + "Your final message of this turn is what that agent reads as the reply. What you say "
+        "before it in this turn it sees only if it asks for it, and anything you say after a "
+        "report — a closing line following one more tool call — becomes the reply in its "
+        "place: put the whole report in the final message, write it to stand on its own, and "
+        "do not repeat to it what the user has said in this session unless the request needs "
+        "it.]\n\n"
         + text.strip())
 
 

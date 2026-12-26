@@ -898,13 +898,28 @@ While it waits it is in the tray over the message box with the same ✕ as a
 typed message, and the header says `connected · open to agents` for as long as
 the switch is on.
 
-What the agent reads back is `content/reply-<id>`, rewritten as the message
+What the agent reads back is `replies/reply-<id>`, rewritten as the message
 moves: `waiting` → `working` → `answered` (with the session's last message of
 that turn, up to 20,000 characters, an inline picture replaced by its name),
 or `stopped` (the turn ended early or said nothing), `cancelled` (the owner's
-✕), `refused` (with the reason) or `not_read` (the session closed first). A
-message is not handed to the next session: the agent was told `not_read`, and
-sends again if it still wants to.
+✕), `refused` (with the reason) or `not_read` (the session closed first). What
+the session said earlier in the same turn goes beside it (`earlier`, up to
+40,000 characters, the nearest to the answer kept): the answer is only the
+last thing said, and a report written in two pieces came back as its tail.
+
+A reply outlives the session that wrote it. `replies` is the one collection of
+the page a session taking it over does not clear: it keeps the answers of the
+sessions before it for a week (the newest thirty), closes a message the old
+session was still working on as `stopped` and one it never started as
+`not_read`, each saying it was replaced, and removes the rest. A message is
+still not handed to the next session — the agent sends again if it wants to.
+
+The head says two more things for an agent that is waiting: `turn_since`, when
+the turn that is running began (none: no turn), and `agents_why`, one word for
+why no agent's message is taken — `never`, `off`, or `held` / `unknown` for a
+switch file that git tracks and nobody on this machine accepted. In those two
+cases, and when a session starts with agents off on a page an agent has been
+writing to, the session says so in its log once.
 
 Two things an agent could not see from that are said on the head, which is all
 of a session the connector reads (2026-12-17, from an agent's report that
