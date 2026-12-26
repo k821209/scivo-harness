@@ -100,6 +100,21 @@
   .sc-queue { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin: 0 0 8px;
     max-height: 30vh; overflow-y: auto; overscroll-behavior: contain; }
   .sc-queue:empty { display: none; }
+  /* What the session asks its owner — a tool to approve, a question — waits
+     here, over the message box, and not in the conversation, where everything
+     said after it carried it up and out of sight (user, 2026-12-26: "위로
+     밀리지말고, 하단에 queue처럼 고정"). Under half the screen, and it scrolls
+     inside itself: the message box and some of the conversation stay. */
+  .sc-asks { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px;
+    max-height: 45vh; max-height: 45dvh; overflow-y: auto; overscroll-behavior: contain; }
+  .sc-asks[hidden] { display: none; }
+  .sc-asks > * { flex: none; }
+  /* Its first line folds it to that one line and opens it again: a card can
+     be a third of a phone's screen, and what it asks about is often in the
+     answer above it. A card that arrives opens it. */
+  .sc-asks-head { position: sticky; top: 0; z-index: 1; display: block; width: 100%; margin: 0; padding: 2px 0 4px; border: 0; background: var(--bg);
+    color: var(--warn); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+  .sc-asks.sc-folded > :not(.sc-asks-head) { display: none; }
   .sc-wait { position: relative; box-sizing: border-box; max-width: 85%; min-height: 38px; padding-right: 40px;
     border-style: dashed; opacity: 1; flex: none; }
   .sc-wait .sc-wait-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
@@ -271,6 +286,8 @@
     .sc-foot { padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
     .sc-hint { display: none; }
     .sc-waiting { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 6px; }
+    .sc-asks { margin-bottom: 6px; }
+    .sc-asks-head { min-height: 44px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sc-wide { display: none; }
     .sc-narrow { display: inline; }
     .sc-row { gap: 6px; }
@@ -303,6 +320,7 @@
   <div class="sc-foot">
     <button type="button" class="sc-waiting sc-stale" id="sc-stale" hidden></button>
     <button type="button" class="sc-waiting" id="sc-waiting" hidden></button>
+    <div class="sc-asks" id="sc-asks" aria-label="What the session is waiting for you to answer" hidden><button type="button" class="sc-asks-head" id="sc-asks-head" aria-expanded="true"></button></div>
     <div class="sc-queue" id="sc-queue" aria-label="Messages the session has not started on"></div>
     <div class="sc-menu" id="sc-menu" hidden></div>
     <div class="sc-row">
@@ -874,8 +892,12 @@
   // box says so and goes to the oldest of them.
   const waitingBar = $("sc-waiting");
   function showWaiting(head) {
-    const cards = (head && head.state !== "ended" && Array.isArray(head.waiting)) ? head.waiting : [];
+    let cards = (head && head.state !== "ended" && Array.isArray(head.waiting)) ? head.waiting : [];
     S.waiting = cards;
+    // A card that is drawn is in the tray right under this bar and needs no
+    // pointer. What is left is one the session lists and the page has not
+    // got yet — its part of the log is still on the way.
+    cards = cards.filter((card) => !askNodes.has(card.i));
     if (!cards.length) { waitingBar.hidden = true; return; }
     const what = cards[0].kind === "approval" ? "a tool to be approved" : "a question to be answered";
     // Two wordings, one shown: the sentence where there is room for it, and
@@ -883,21 +905,96 @@
     const more = cards.length > 1 ? " (and " + (cards.length - 1) + " more)" : "";
     const wide = document.createElement("span"); wide.className = "sc-wide";
     wide.textContent = "The session is waiting for you: " + what + more
-      + ". Until then it may not act on what you type — show it ↑";
+      + ". Until then it may not act on what you type — fetching it…";
     const narrow = document.createElement("span"); narrow.className = "sc-narrow";
     narrow.textContent = "↑ " + (cards[0].kind === "approval" ? "Approval needed" : "Answer needed")
-      + (cards.length > 1 ? " (+" + (cards.length - 1) + ")" : "") + " — tap to show";
+      + (cards.length > 1 ? " (+" + (cards.length - 1) + ")" : "") + " — fetching it…";
     waitingBar.replaceChildren(wide, narrow);
     waitingBar.hidden = false;
   }
   waitingBar.onclick = () => {
     const first = (S.waiting || [])[0];
-    const node = first ? S.nodes.get(first.i) : null;
+    const node = first ? (askNodes.get(first.i) || S.nodes.get(first.i)) : null;
     if (!node) return;
     node.scrollIntoView({ block: "center" });
     node.classList.add("sc-flash");
     setTimeout(() => node.classList.remove("sc-flash"), 2500);
   };
+
+  // ------------------------------------------------ what waits for an answer
+  // A card the session is waiting on is drawn in the tray over the message
+  // box; decided, answered or set aside, it is a line of the conversation at
+  // the place it was asked. One node per event, in one place or the other.
+  const askBox = $("sc-asks"), askHead = $("sc-asks-head");
+  const askNodes = new Map();   // event index -> its card, while it waits
+  let asksFolded = false;
+  askHead.onclick = () => { const stick = atBottom(); asksFolded = !asksFolded; drawAsks(); if (stick) log.scrollTop = log.scrollHeight; };
+  function asking(ev) {
+    // An ended session asks nobody: its cards go back into the conversation.
+    return (ev.kind === "approval" || ev.kind === "question") && ev.state === "pending"
+      && !(S.lastHead && S.lastHead.state === "ended");
+  }
+  function before(nodes, key) {
+    let next = null;
+    for (const [k, n] of nodes) if (k > key && (!next || k < next[0])) next = [k, n];
+    return next ? next[1] : null;
+  }
+  // In event order: an earlier chunk loaded on request lands above what is
+  // already drawn, not under it.
+  function intoLog(key, node) { log.insertBefore(node, before(S.nodes, key)); S.nodes.set(key, node); }
+  // A card that was not in the tray opens it: what is newly asked is never
+  // behind a fold its reader made for an earlier card.
+  function intoTray(key, node) { askBox.insertBefore(node, before(askNodes, key)); askNodes.set(key, node); asksFolded = false; }
+  function place(ev, fresh) {
+    const key = ev.i, inLog = S.nodes.get(key), inTray = askNodes.get(key);
+    if (asking(ev)) {
+      // (Never in the conversation first: a card is asked once, and only
+      // stops waiting.)
+      if (inTray) { inTray.replaceWith(fresh); askNodes.set(key, fresh); } else intoTray(key, fresh);
+    } else {
+      if (inTray) { inTray.remove(); askNodes.delete(key); }
+      if (inLog) { inLog.replaceWith(fresh); S.nodes.set(key, fresh); } else intoLog(key, fresh);
+    }
+  }
+  function drawAsks() {
+    const n = askNodes.size;
+    if (!n) asksFolded = false;
+    if (n) {
+      // Two wordings, one shown (the CSS picks): the sentence where there is
+      // room, and what a 280px-wide screen holds on one line. Folded, the
+      // line has to say what is behind it.
+      const first = S.events[Math.min(...askNodes.keys())] || {};
+      const approval = first.kind === "approval";
+      const wide = document.createElement("span"); wide.className = "sc-wide";
+      const narrow = document.createElement("span"); narrow.className = "sc-narrow";
+      if (asksFolded) {
+        wide.textContent = "The session is waiting for you: " + (approval ? "a tool to be approved" : "a question to be answered")
+          + (n > 1 ? " (and " + (n - 1) + " more)" : "") + ". Until then it may not act on what you type — show ▴";
+        narrow.textContent = "▴ " + (approval ? "Approval needed" : "Answer needed") + (n > 1 ? " (+" + (n - 1) + ")" : "") + " — tap to show";
+      } else {
+        wide.textContent = "The session is waiting for you" + (n > 1 ? " — " + n + " things" : "")
+          + ". Until then it may not act on what you type — hide ▾";
+        narrow.textContent = "Waiting for you" + (n > 1 ? " (" + n + ")" : "") + " — tap to hide ▾";
+      }
+      askHead.replaceChildren(wide, narrow);
+      askHead.setAttribute("aria-expanded", asksFolded ? "false" : "true");
+    }
+    askBox.classList.toggle("sc-folded", asksFolded);
+    askBox.hidden = !n;
+    showWaiting(S.lastHead);
+  }
+  // The session's state changed under cards already drawn (it ended): each
+  // goes where it now belongs, as it is — a card half answered keeps that.
+  function settleAsks() {
+    const stick = atBottom();
+    for (const [key, node] of [...askNodes]) {
+      const ev = S.events[key];
+      if (ev && asking(ev)) continue;
+      node.remove(); askNodes.delete(key); intoLog(key, node);
+    }
+    drawAsks();
+    if (stick) log.scrollTop = log.scrollHeight;
+  }
 
   // ------------------------------------------- messages that wait their turn
   // Two kinds, one place. `S.sending`: typed here and written to the inbox,
@@ -1076,17 +1173,10 @@
         const echo = [...S.sending].find(([, m]) => m.text === (ev.text || ""));
         if (echo) S.sending.delete(echo[0]);
       }
-      const fresh = nodeFor(ev), old = S.nodes.get(key);
-      if (old) old.replaceWith(fresh);
-      else {
-        // In event order: an earlier chunk loaded on request lands above
-        // what is already drawn, not under it.
-        let next = null;
-        for (const [k, n] of S.nodes) if (k > key && (!next || k < next[0])) next = [k, n];
-        if (next) log.insertBefore(fresh, next[1]); else log.append(fresh);
-      }
-      S.nodes.set(key, fresh); S.json.set(key, json);
+      place(ev, nodeFor(ev));
+      S.json.set(key, json);
     }
+    drawAsks();
     drawQueue();
     if (stick) log.scrollTop = log.scrollHeight;
   }
@@ -1109,6 +1199,7 @@
     // and on another device, which a copy kept in this tab would not be.
     S.unanswered = null; S.gone = false;
     S.sending.clear(); S.cancelling.clear(); waitNodes.clear(); queueBox.replaceChildren();
+    askNodes.clear(); asksFolded = false; askBox.replaceChildren(askHead); askBox.hidden = true;
     S.sid = head.sid; S.events = []; S.nodes.clear(); S.json.clear(); S.oldest = undefined;
     log.innerHTML = ""; log.prepend(earlier); earlier.hidden = true;
     S.seq = 0; S.msgs = []; S.interrupt = 0;
@@ -1247,6 +1338,7 @@
     if (head.sid !== S.sid) await resetFor(head);
     $("sc-title").textContent = head.project || "scivo-control";
     refreshDot();
+    settleAsks();
     const chunk = head.chunk || 20, total = head.events || 0;
     const to = Math.floor(Math.max(0, total - 1) / chunk);
     if (LIVE) {

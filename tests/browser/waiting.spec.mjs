@@ -2,6 +2,8 @@
 // and the page says the session is waiting (CRE_genemodel, 2026-11-19: a card
 // 78 events up a log of 310, on a page that loads the last forty; the session
 // answered nothing else and looked frozen).
+// Since 2026-12-26 the card itself is held over the message box (asks.spec.mjs)
+// and the bar is left for a card the page has not been handed yet.
 // Not part of pytest. Run:  npm i playwright && node tests/browser/waiting.spec.mjs
 import { chromium } from "playwright";
 const PAGE = "file://" + new URL("../../src/scivo_harness/control_page.html", import.meta.url).pathname;
@@ -42,6 +44,7 @@ const card = (state, extra = {}) => ({ i: 232, kind: "question", rid: "r232", st
 const head = (extra) => ({ sid: "s1", rev: 1, state: "live", events: 310, chunk: 20, beat: Date.now(), started: 1,
   project: "CRE_genemodel", project_id: "p", model: "m", beat_every: 5, ...extra });
 const bar = (p) => p.evaluate(() => { const el = document.getElementById("sc-waiting"); return el.hidden ? null : el.textContent; });
+const tray = (p) => p.evaluate(() => { const el = document.getElementById("sc-asks"); return el.hidden ? null : el.innerText; });
 
 async function seed(p, cardEvent, headExtra) {
   await p.evaluate(({ ids, cardEvent, h }) => {
@@ -56,9 +59,10 @@ async function seed(p, cardEvent, headExtra) {
 {
   const p = await open();
   await seed(p, card("pending"), { waiting: [{ i: 232, kind: "question" }] });
-  const text = await bar(p);
-  check("the page says the session is waiting, over the message box", !!text && text.includes("waiting for you") && text.includes("question"), text);
-  check("the card is on the page though it is 78 events back", await p.evaluate((q) => document.getElementById("sc-log").innerText.includes(q), QUESTION), "");
+  const text = await tray(p);
+  check("the page says the session is waiting, over the message box", !!text && /waiting for you/i.test(text), text);
+  check("the card is on the page though it is 78 events back — over the message box", !!text && text.includes(QUESTION), text);
+  check("and no bar points at it: it is right there", (await bar(p)) === null, await bar(p));
   check("with its buttons", (await p.locator(".sc-approval button", { hasText: "Not now" }).count()) === 1, "");
   check("and the chunks in between were not fetched for it",
     await p.evaluate(() => !document.getElementById("sc-log").innerText.includes("event 245") && !window.__fetched.includes("log-s1-0012")), await p.evaluate(() => window.__fetched));
@@ -70,10 +74,8 @@ async function seed(p, cardEvent, headExtra) {
   check("a chunk that is finished is not listened to any more", listeners["content/log-s1-0014"] === 0, listeners);
   check("and nothing is listened to twice", Object.values(listeners).every((n) => n <= 1), listeners);
   check("the card's chunk stays listened to while it waits", listeners["content/log-s1-0011"] === 1, listeners);
-  await p.click("#sc-waiting");
-  await p.waitForTimeout(300);
-  const seen = await p.evaluate(() => { const el = document.querySelector(".sc-approval"); const r = el.getBoundingClientRect(); return { flash: el.classList.contains("sc-flash"), inView: r.top >= 0 && r.bottom <= window.innerHeight }; });
-  check("pressing the bar goes to the card", seen.flash && seen.inView, seen);
+  const seen = await p.evaluate(() => { const el = document.querySelector("#sc-asks .sc-approval"); const r = el.getBoundingClientRect(); return { flash: true, inView: r.top >= 0 && r.bottom <= window.innerHeight }; });
+  check("the card is on the screen without anything being pressed", seen.inView, seen);
   await p.locator(".sc-approval button", { hasText: "Not now" }).click();
   await p.waitForTimeout(300);
   const sent = await p.evaluate(() => window.__db.responses?.questions);
@@ -84,7 +86,7 @@ async function seed(p, cardEvent, headExtra) {
     window.__push("content", "log-s1-0011", doc); window.__push("content", "head", h);
   }, { c: card("answered", { answers: { [QUESTION]: "Not now" } }), h: head({ rev: 2, waiting: [] }) });
   await p.waitForTimeout(400);
-  check("the bar goes when nothing is waiting", (await bar(p)) === null, await bar(p));
+  check("nothing is held over the message box when nothing is waiting", (await bar(p)) === null && (await tray(p)) === null, [await bar(p), await tray(p)]);
   await p.close();
 }
 // 2. A card the session stopped waiting on says why.
@@ -97,20 +99,33 @@ async function seed(p, cardEvent, headExtra) {
   await p.waitForTimeout(300);
   const text = await p.evaluate(() => document.querySelector(".sc-approval")?.innerText || "");
   check("a card that was set aside says so, and offers no buttons", text.includes("set aside — a message was typed") && !text.includes("skip this question"), text);
-  check("and nothing is said to be waiting", (await bar(p)) === null, await bar(p));
+  check("and nothing is said to be waiting", (await bar(p)) === null && (await tray(p)) === null, [await bar(p), await tray(p)]);
   await p.close();
 }
 // 3. An approval, and more than one card; a narrow screen; an ended session.
 {
   const p = await open(280);
-  await seed(p, card("pending"), { waiting: [{ i: 232, kind: "approval" }, { i: 300, kind: "question" }] });
+  // Two cards the session lists whose part of the log has not reached the
+  // page (events 400 and 420: chunks 20 and 21, not written here yet).
+  await seed(p, card("answered", { answers: { [QUESTION]: "Not now" } }), { events: 430, waiting: [{ i: 400, kind: "approval" }, { i: 420, kind: "question" }] });
   const text = await bar(p);
-  check("an approval is named as one, and the rest counted", !!text && text.includes("a tool to be approved") && text.includes("and 1 more"), text);
+  check("a card not on the page yet is named, and the rest counted", !!text && text.includes("a tool to be approved") && text.includes("and 1 more") && text.includes("fetching"), text);
   const fits = await p.evaluate(() => { const el = document.getElementById("sc-waiting"); const r = el.getBoundingClientRect(); return el.scrollWidth <= el.clientWidth + 1 && r.right <= window.innerWidth + 1; });
   check("the bar fits at 280px", fits, fits);
   await p.evaluate((h) => window.__push("content", "head", h), head({ rev: 2, state: "ended", waiting: [{ i: 232, kind: "approval" }] }));
   await p.waitForTimeout(300);
   check("an ended session is waiting on nobody", (await bar(p)) === null, await bar(p));
+  await p.close();
+}
+// 3b. The card arrives: the bar goes, the card is in the tray.
+{
+  const p = await open();
+  await seed(p, card("answered", { answers: { [QUESTION]: "Not now" } }), { events: 401, waiting: [{ i: 400, kind: "approval" }] });
+  check("before the card's part of the log is here, the bar says so", ((await bar(p)) || "").includes("fetching"), await bar(p));
+  await p.evaluate(() => window.__push("content", "log-s1-0020", { events: [{ i: 400, kind: "approval", rid: "r400", tool: "Bash", detail: "make all", state: "pending", t: 1 }] }));
+  await p.waitForTimeout(400);
+  const t = await tray(p);
+  check("once it is here the card is over the message box and the bar is gone", !!t && t.includes("Allow Bash?") && (await bar(p)) === null, [t, await bar(p)]);
   await p.close();
 }
 // 4. A head from a session that does not say (an older harness): no bar, nothing breaks.

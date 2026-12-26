@@ -58,10 +58,11 @@ async function seed(p, waiting, extra = []) {
 const measure = (p) => p.evaluate(() => {
   const r = (id) => { const el = typeof id === "string" ? document.querySelector(id) : id; if (!el) return null; const b = el.getBoundingClientRect(); return { h: Math.round(b.height), w: Math.round(b.width), top: Math.round(b.top), bottom: Math.round(b.bottom), shown: getComputedStyle(el).display !== "none" && b.height > 0 }; };
   const input = document.querySelector("#sc-input");
-  return { vw: innerWidth, vh: innerHeight, head: r(".sc-head"), log: r("#sc-log"), foot: r(".sc-foot"), hint: r(".sc-hint"), waiting: r("#sc-waiting"),
+  return { vw: innerWidth, vh: innerHeight, head: r(".sc-head"), log: r("#sc-log"), foot: r(".sc-foot"), hint: r(".sc-hint"), waiting: r("#sc-waiting"), asks: r("#sc-asks"), asksHead: r("#sc-asks-head"),
     send: r("#sc-send"), stop: r("#sc-stop"), attach: r("#sc-attach"), input: r("#sc-input"), answer: r(".sc-btns .sc-btn, .sc-approval .sc-btn"),
     placeholder: input.placeholder, inputFont: getComputedStyle(input).fontSize, inputClipped: input.scrollHeight > input.clientHeight + 2,
     waitingText: [...document.querySelectorAll("#sc-waiting span")].filter((s) => getComputedStyle(s).display !== "none").map((s) => s.textContent).join("|"),
+    asksText: [...document.querySelectorAll("#sc-asks-head span")].filter((s) => getComputedStyle(s).display !== "none").map((s) => s.textContent).join("|"),
     overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     overscroll: getComputedStyle(document.querySelector("#sc-log")).overscrollBehaviorY };
 });
@@ -72,8 +73,17 @@ for (const [name, width, height] of [["a 360px phone", 360, 740], ["a 280px cove
   const m = await measure(p);
   check(`${name}: the header is one line`, m.head.h <= 60, m.head);
   check(`${name}: the key hint is not shown — a phone has no Shift+Enter`, !m.hint.shown, m.hint);
-  check(`${name}: the waiting bar is one line and says what is needed`, m.waiting.h <= 44 && m.waitingText === "↑ Answer needed — tap to show", [m.waiting, m.waitingText]);
-  check(`${name}: the conversation gets most of the page`, m.log.h >= 0.6 * m.vh, [m.log.h, m.vh]);
+  // The card is held over the message box (2026-12-26): its first line is one
+  // line, the tray is under half the screen, and the conversation keeps a
+  // third of it — most of it again once the tray is folded to that line.
+  check(`${name}: the tray's first line is one line and says the session waits`, m.asksHead.h <= 46 && m.asksText === "Waiting for you — tap to hide ▾", [m.asksHead, m.asksText]);
+  check(`${name}: the tray is under half the screen and the conversation keeps a third`, m.asks.h <= 0.46 * m.vh && m.log.h >= 0.3 * m.vh, [m.asks.h, m.log.h, m.vh]);
+  check(`${name}: no bar points at a card that is right there`, !m.waiting.shown, m.waiting);
+  await p.locator("#sc-asks-head").tap(); await p.waitForTimeout(300);
+  const folded = await measure(p);
+  check(`${name}: folded, it is one line that says what is needed`, folded.asks.h <= 52 && folded.asksText === "▴ Answer needed — tap to show", [folded.asks, folded.asksText]);
+  check(`${name}: and the conversation gets most of the page`, folded.log.h >= 0.6 * folded.vh, [folded.log.h, folded.vh]);
+  await p.locator("#sc-asks-head").tap(); await p.waitForTimeout(300);
   check(`${name}: everything a thumb presses is at least 44px tall`, [m.send, m.stop, m.attach, m.answer].every((x) => x && x.h >= 44) && m.input.h >= 44, [m.send, m.stop, m.attach, m.answer, m.input]);
   check(`${name}: the message box is 16px, which is what keeps iOS from zooming the page`, m.inputFont === "16px", m.inputFont);
   check(`${name}: the placeholder fits its one line`, m.placeholder === "Message…" && !m.inputClipped, [m.placeholder, m.inputClipped]);
@@ -82,14 +92,17 @@ for (const [name, width, height] of [["a 360px phone", 360, 740], ["a 280px cove
   await p.close();
 }
 
-// The bar still takes you to the card.
+// The card is on the screen however much was said after it, and comes back from a fold.
 {
   const p = await open(360, 740, true);
   const filler = Array.from({ length: 30 }, (_, j) => ({ i: 10 + j, kind: "status", text: `event ${j}`, t: 1 }));
   await seed(p, [{ i: 3, kind: "question" }], [QUESTION, ...filler]);
-  await p.locator("#sc-waiting").tap(); await p.waitForTimeout(400);
-  const seen = await p.evaluate(() => { const c = document.querySelector(".sc-approval").getBoundingClientRect(); const l = document.querySelector("#sc-log").getBoundingClientRect(); return c.bottom > l.top && c.top < l.bottom; });
-  check("tapping the bar brings the card it is about onto the screen", seen === true);
+  const onScreen = () => p.evaluate(() => { const c = document.querySelector("#sc-asks .sc-approval").getBoundingClientRect(); return c.height > 0 && c.top >= 0 && c.top < innerHeight; });
+  check("thirty events later the card is still on the screen", (await onScreen()) === true);
+  await p.locator("#sc-asks-head").tap(); await p.waitForTimeout(300);
+  check("folded, the card is put away", (await onScreen()) === false);
+  await p.locator("#sc-asks-head").tap(); await p.waitForTimeout(300);
+  check("tapping the line again brings the card back", (await onScreen()) === true);
   await p.close();
 }
 // What is being waited for, and how many.
@@ -97,7 +110,10 @@ for (const [name, width, height] of [["a 360px phone", 360, 740], ["a 280px cove
   const p = await open(360, 740, true);
   await seed(p, [{ i: 4, kind: "approval" }, { i: 3, kind: "question" }], [QUESTION, APPROVAL]);
   const m = await measure(p);
-  check("an approval is called an approval, and a second card is counted", m.waitingText === "↑ Approval needed (+1) — tap to show", m.waitingText);
+  check("two cards are counted", m.asksText === "Waiting for you (2) — tap to hide ▾", m.asksText);
+  await p.locator("#sc-asks-head").tap(); await p.waitForTimeout(300);
+  const f = await measure(p);
+  check("folded, the older card is named and the other counted", f.asksText === "▴ Answer needed (+1) — tap to show", f.asksText);
   await p.close();
 }
 // A picture from the phone.
@@ -134,7 +150,7 @@ for (const [name, width, height] of [["a 360px phone", 360, 740], ["a 280px cove
   await seed(p, [{ i: 3, kind: "question" }], [QUESTION]);
   const m = await measure(p);
   check("wide: the key hint is there", m.hint.shown === true, m.hint);
-  check("wide: the waiting bar is the full sentence", m.waitingText.startsWith("The session is waiting for you: a question to be answered.") && m.waitingText.endsWith("show it ↑"), m.waitingText);
+  check("wide: the tray's first line is the full sentence", m.asksText.startsWith("The session is waiting for you.") && m.asksText.includes("may not act on what you type"), m.asksText);
   check("wide: the placeholder says what the box takes", m.placeholder.includes("/ for commands") && m.placeholder.includes("paste or drop an image"), m.placeholder);
   check("wide: no attach button — paste and drop are there", m.attach.shown === false, m.attach);
   check("wide: the header keeps its two lines", m.head.h >= 60, m.head);
