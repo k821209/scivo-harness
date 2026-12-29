@@ -834,6 +834,42 @@ The box these wait in is `WebBox` (`control.py`): the calls of an
 `tests/test_waiting_message.py` covers the session side;
 `tests/browser/queued.spec.mjs` the page, down to a 280 px screen.
 
+**Send now.** A waiting bubble of the owner's also carries a "Send now" button
+while a turn is running: it hands that one message to the turn in progress
+instead of waiting for it to end (user, 2026-12-30). The queue stays the
+default on purpose — a second task typed while the first runs must not be
+mixed into it — so this is one press on one message, for a correction to the
+work in hand.
+
+- **What it does to the turn** (measured 2026-12-30, bundled CLI 2.1.358,
+  three trials on the small model). A prompt written while a turn runs is read
+  by the model with its next tool result and answered in that turn — one
+  result, naming both prompts. With no tool call left, the turn ends without
+  it and the CLI answers it as the next turn, at once. A turn stopped after it
+  was written is followed by a turn on it — so "Send now" and then Stop is a
+  redirect. It never interrupts text being written or a tool that is running.
+- **How it travels.** The page writes a document of its own, `now-<mid>`
+  (`doc: "now"`, `mid`, `seq`), beside the message's — the message is left as
+  written, so a session that stops before taking it has lost nothing. The
+  session takes the message out of the box, writes it to the CLI with an id
+  (`uuid`), and its event becomes an ordinary one marked `now: true`.
+  `_turn` does not end at a result that leaves such an id unanswered: it
+  reads on to the turn that answers it, and gives up after 20 s of a CLI that
+  says nothing.
+- **Where it is not offered, and what the session refuses.** The head says
+  `takes_now` — true only while a turn is running that is not an agent's — and
+  the page shows the button from that. An agent's message is a turn of its
+  own; the owner's words are never joined to a turn an agent's message
+  started (they would be answered to the agent); a line that starts with `/`
+  is a command the session runs itself. What is refused stays next in line
+  with a `note` saying why, and can be pressed again.
+- **What it costs.** Once sent it cannot be taken back with ✕, and it shares
+  the running turn's answer rather than getting one of its own.
+
+`tests/test_send_now.py` covers the session side;
+`tests/browser/send_now.spec.mjs` the page at 420 and 280 px. Not yet seen in
+a real session with a person pressing it.
+
 ## A message from another agent — `/agents`
 
 An agent on the Scivo connector (the Claude app, or any client holding the

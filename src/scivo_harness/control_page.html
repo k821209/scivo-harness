@@ -124,6 +124,14 @@
     border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-size: 13px;
     line-height: 1; cursor: pointer; }
   .sc-wait-x:disabled { opacity: .4; cursor: default; }
+  /* "Send now": hand a waiting message to the turn that is running, instead
+     of waiting for it to end (the owner, 2026-12-30). On a line of its own
+     under the words, so it costs the bubble no width on a narrow screen. */
+  .sc-wait-now { display: block; margin: 6px 0 0; min-height: 28px; padding: 0 10px; border-radius: 14px;
+    border: 1px solid var(--accent); background: var(--panel); color: var(--accent); font: inherit; font-size: 12.5px;
+    line-height: 1; cursor: pointer; white-space: nowrap; }
+  .sc-wait-now[hidden] { display: none; }
+  .sc-wait-now:disabled { opacity: .5; cursor: default; }
   /* Taken back before the session read it: kept in the conversation as what
      it was, so another tab or a later reading does not wonder where it went. */
   .sc-cancelled { opacity: .55; }
@@ -303,6 +311,7 @@
     .sc-attach { display: inline-flex; }
     .sc-wait { min-height: 52px; padding-right: 52px; }
     .sc-wait-x { width: 44px; height: 44px; border-radius: 22px; font-size: 15px; }
+    .sc-wait-now { min-height: 44px; border-radius: 22px; font-size: 14px; padding: 0 14px; }
   }
 </style>
 
@@ -713,6 +722,7 @@
         const at = whenNode(saidAt(ev));
         if (at) via.append(" · ", at);
         if (cancelled) via.append(" · cancelled before the session read it");
+        if (ev.now) via.append(" · sent into the turn that was running");
         if (cancelled) { const struck = document.createElement("span"); struck.className = "sc-struck"; struck.textContent = ev.text || ""; el.append(via, struck); }
         else el.append(via, document.createTextNode(ev.text || ""));
         if (Array.isArray(ev.images) && ev.images.length) el.append(thumbs(ev.images));
@@ -1009,6 +1019,8 @@
   const waitNodes = new Map();        // mid -> node
   S.sending = new Map();              // mid -> { text, images, via }
   S.cancelling = new Set();           // mids whose cancel has been written
+  S.nowing = new Map();               // mid -> { at, note }: "Send now" was pressed, and what its bubble said then
+  const NOW_WAIT = 8000;              // how long a press is shown as on its way before it may be pressed again
   const bare = (mid) => String(mid || "").replace(/^inbox-/, "");
   function waitingMessages() {
     const byMid = new Map();
@@ -1018,13 +1030,13 @@
     const rows = [];
     for (const [mid, ev] of byMid) {
       if (ev.state === "queued") rows.push({ mid, at: ev.i, t: saidAt(ev), text: ev.text || "", images: Array.isArray(ev.images) ? ev.images : [], more: 0, stage: "queued",
-        agent: ev.via === "agent" ? whoAgent(ev.from) : "" });
+        agent: ev.via === "agent" ? whoAgent(ev.from) : "", note: ev.note || "" });
     }
     // Listed and not loaded: what the head has of it, until its chunk comes.
     // Listed and loaded as anything else: the event is the later word.
     for (const q of listed) {
       if (!byMid.has(bare(q.mid))) rows.push({ mid: bare(q.mid), at: Number(q.i) || 0, t: q.t, text: q.text || "", images: [], more: Number(q.images) || 0, stage: "queued",
-        agent: q.agent ? whoAgent(q.agent) : "" });
+        agent: q.agent ? whoAgent(q.agent) : "", note: q.note || "" });
     }
     rows.sort((a, b) => a.at - b.at);
     for (const mid of [...S.sending.keys()]) {
@@ -1040,6 +1052,9 @@
     const said = whenText(row.t);
     const who = (row.agent || "you · web") + (said ? " · " + said : "");
     if (S.cancelling.has(row.mid)) return who + " · cancelling…";
+    if (row.stage === "queued" && nowOnItsWay(row)) return who + " · sending into the turn that is running…";
+    // What the session said of a "Send now" it did not act on.
+    if (row.stage === "queued" && row.note && state !== "ended" && state !== "stale") return who + " · " + row.note;
     if (row.stage === "queued") {
       return state === "ended" ? who + " · not read — the session ended before it got to this"
         : state === "stale" ? who + " · waiting — the session is not answering"
@@ -1067,7 +1082,39 @@
     x.setAttribute("aria-label", row.agent ? "Cancel this agent's message" : "Cancel this message");
     x.onclick = () => cancelWaiting(row.mid);
     el.append(x);
+    // An agent's message is a turn of its own and is never joined to another.
+    if (!row.agent) {
+      const now = document.createElement("button"); now.type = "button"; now.className = "sc-wait-now"; now.hidden = true;
+      now.textContent = "Send now";
+      now.title = "Hand this to the turn that is running — the model reads it at its next step, without waiting for the turn to end";
+      now.onclick = () => sendNow(row.mid);
+      el.append(now);
+    }
     return el;
+  }
+  // The head says whether a turn is running that a message can be handed to:
+  // none between turns, and none in a turn an agent's message started.
+  function takesNow() {
+    const head = S.lastHead && S.lastHead.sid === S.sid ? S.lastHead : null;
+    return !!(head && head.takes_now === true);
+  }
+  // A press is "on its way" until the session's word arrives — the message
+  // leaves the tray, or its bubble says why not — and for NOW_WAIT at most.
+  function nowOnItsWay(row) {
+    const pressed = S.nowing.get(row.mid);
+    if (!pressed) return false;
+    if (Date.now() - pressed.at > NOW_WAIT || (row.note || "") !== pressed.note) { S.nowing.delete(row.mid); return false; }
+    return true;
+  }
+  async function sendNow(mid) {
+    if (!mid || !S.sid || S.nowing.has(mid) || S.cancelling.has(mid)) return;
+    const node = waitNodes.get(mid);
+    S.nowing.set(mid, { at: Date.now(), note: (node && node.dataset.note) || "" }); drawQueue();
+    setTimeout(drawQueue, NOW_WAIT + 100);
+    // Its own document, beside the message's: the message is left as it was
+    // written, so a session that stops before taking it has lost nothing.
+    try { await C.put("responses", "now-" + mid, { doc: "now", sid: S.sid, mid, seq: Date.now() }); }
+    catch (e) { S.nowing.delete(mid); drawQueue(); alert("Not sent: " + e.message); }
   }
   function drawQueue() {
     const stick = atBottom();
@@ -1077,7 +1124,7 @@
       // confirm it, and the next session is not handed a cancelled message.
       .filter((row) => !(S.cancelling.has(row.mid) && (state === "ended" || state === "stale")));
     const keep = new Set(rows.map((row) => row.mid));
-    for (const [mid, node] of waitNodes) if (!keep.has(mid)) { node.remove(); waitNodes.delete(mid); }
+    for (const [mid, node] of waitNodes) if (!keep.has(mid)) { node.remove(); waitNodes.delete(mid); S.nowing.delete(mid); }
     let added = false;
     rows.forEach((row, at) => {
       const sig = JSON.stringify([row.stage, row.text, row.images.length, row.more, row.agent || ""]);
@@ -1092,6 +1139,16 @@
       const leaving = S.cancelling.has(row.mid);
       node.classList.toggle("sc-leaving", leaving);
       node.querySelector(".sc-wait-x").disabled = leaving;
+      node.dataset.note = row.note || "";
+      const now = node.querySelector(".sc-wait-now");
+      if (now) {
+        const onWay = nowOnItsWay(row);
+        // Offered only where it can work: the session holds the message, a
+        // turn is running that takes one, and it is not a command.
+        now.hidden = !(row.stage === "queued" && takesNow() && state !== "ended" && state !== "stale"
+          && !String(row.text || "").trimStart().startsWith("/"));
+        now.disabled = leaving || onWay;
+      }
       const via = node.querySelector(".sc-via"), text = waitVia(row, state);
       if (via.textContent !== text) via.textContent = text;
     });
@@ -1198,7 +1255,7 @@
     // `unread` event) — from the server, so it is there on a reloaded tab
     // and on another device, which a copy kept in this tab would not be.
     S.unanswered = null; S.gone = false;
-    S.sending.clear(); S.cancelling.clear(); waitNodes.clear(); queueBox.replaceChildren();
+    S.sending.clear(); S.cancelling.clear(); S.nowing.clear(); waitNodes.clear(); queueBox.replaceChildren();
     askNodes.clear(); asksFolded = false; askBox.replaceChildren(askHead); askBox.hidden = true;
     S.sid = head.sid; S.events = []; S.nodes.clear(); S.json.clear(); S.oldest = undefined;
     log.innerHTML = ""; log.prepend(earlier); earlier.hidden = true;

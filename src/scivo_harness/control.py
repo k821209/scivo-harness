@@ -1030,6 +1030,15 @@ class Control:
     # cancel is acted on once, and a message cancelled before this session
     # read it is never taken afterwards.
     _cancelled_ids: set = field(default_factory=set)
+    # Waiting messages the page asked to hand to the turn that is running
+    # ("Send now" on a waiting bubble; user, 2026-12-30), by the id of the
+    # message: acted on once. `on_now(held)` is the session's side of it —
+    # it answers "" when it took the message, or why it did not — and
+    # `now_ok` is set by the session as each turn begins: False for a turn
+    # another agent's message started, which the owner's words never join.
+    _now_ids: set = field(default_factory=set)
+    on_now: Any = None
+    now_ok: bool = True
     # Whether another agent may write into this chat (`/agents on`; kept in
     # the project folder, read when the object is made). The messages taken
     # in and not yet answered, by id; when each was taken, for the hourly
@@ -1098,6 +1107,7 @@ class Control:
     # sets, reads and writes this.
     _turn_since: int | None = None
     _head_turn: int | None = None
+    _head_takes_now: bool = False
     # Why agents' messages are not taken, as read when the session started.
     _agents_why: str | None = None
     _head_agents_why: str | None = None
@@ -1174,6 +1184,7 @@ class Control:
         self._inbox_seen = 0
         self._inbox_ids = set()
         self._cancelled_ids = set()
+        self._now_ids = set()
         # A message still in the box from before this page: it is still the
         # next turn, and the log it was shown in is the one cleared above.
         for held in self.messages.waiting():
@@ -1966,8 +1977,64 @@ class Control:
             if isinstance(held.index, int) and 0 <= held.index < len(self.events) \
                     and isinstance(self.events[held.index].get("t"), int):
                 row["t"] = self.events[held.index]["t"]
+            # Why it was not sent into the running turn, where that was asked.
+            if isinstance(held.index, int) and 0 <= held.index < len(self.events) \
+                    and self.events[held.index].get("note"):
+                row["note"] = str(self.events[held.index]["note"])
             rows.append(row)
         return rows[:QUEUED_MAX]
+
+    def takes_now(self) -> bool:
+        """Whether a waiting message could be handed to a turn right now: one
+        is running, it is not an agent's, and the session has a way to do it.
+        In the head, so the page offers the button only where it can work."""
+        return bool(self.waiting and self.now_ok and self.on_now is not None)
+
+    async def _hand_over_now(self, mid: str) -> None:
+        """The page asked that a waiting message go to the turn that is running.
+
+        Measured on 2026-12-30 (CLI 2.1.358): a prompt written while a turn
+        runs is read by the model with the next tool result and answered in
+        that turn; with no tool call left it is the next turn, at once; and a
+        turn stopped after it was written is followed by a turn on it. So this
+        is a way to correct the work in hand, not to line up a second task —
+        which is why it is a button on one message and not what Enter does.
+
+        Whatever is not handed over stays where it is, next in line, and its
+        bubble says why. Already gone to a turn: there is nothing to say.
+        """
+        held = next((h for h in self.messages.waiting() if h.mid == mid), None)
+        if held is None:
+            return
+        if is_agents(held.item):
+            why = "an agent's message is a turn of its own"
+        elif not self.waiting:
+            why = "no turn is running"
+        elif not self.now_ok:
+            why = "the turn that is running was started by an agent's message, and yours is not joined to it"
+        elif self.on_now is None:
+            why = "this session cannot hand a message to a running turn"
+        else:
+            try:
+                why = await self.on_now(held)
+            except Exception as exc:  # noqa: BLE001 — the message must not be lost to this
+                why = f"{type(exc).__name__}: {exc}"
+        if not why:
+            return
+        # Asked again later, it is tried again: only a message that went is done with.
+        self._now_ids.discard(mid)
+        if held.index is not None and self.active and held.index < len(self.events):
+            self.events[held.index]["note"] = f"not sent now — {why}. It waits its turn."
+            self._touch(held.index)
+
+    def now_taken(self, held: Held) -> None:
+        """A waiting message left for the turn that is running: from here it
+        is an ordinary message, written where the turn has got to, and marked
+        as one that was handed over."""
+        self._web_taken(held)
+        if held.index is not None and self.active and held.index < len(self.events):
+            self.events[held.index]["now"] = True
+            self._touch(held.index)
 
     def _cancel_web_message(self, mid: str) -> None:
         """The page took a message back (✕ on its waiting bubble).
@@ -2456,6 +2523,7 @@ class Control:
         self._head_agents_asking = self._asking
         self._head_agents_why = self._why_off
         self._head_turn = self._turn_since
+        self._head_takes_now = self.takes_now()
         self._head_context = dict(self.context) if isinstance(self.context, dict) else None
         await self._call("put_page_data", pub_id=self.link.pub_id, collection="content",
                          doc_id="head", data={
@@ -2534,6 +2602,10 @@ class Control:
                              # for no turn. A head without the key is a
                              # harness that does not say.
                              "turn_since": self._head_turn,
+                             # True while a waiting message can be handed to
+                             # the turn that is running ("Send now"). False
+                             # in a turn an agent's message started.
+                             "takes_now": self._head_takes_now,
                              # How full the context was at the end of
                              # the last turn, and when that was. None: not
                              # measured — which a reader must not take for
@@ -2897,7 +2969,7 @@ class Control:
         # skipped for being another session's, or empty, must not be fetched
         # again for the rest of the session.
         for d in items:
-            if isinstance(d, dict) and d.get("doc") in ("inbox", AGENT):
+            if isinstance(d, dict) and d.get("doc") in ("inbox", AGENT, "now"):
                 try:
                     self._inbox_watermark = max(self._inbox_watermark, int(d.get("seq") or 0))
                 except (TypeError, ValueError):
@@ -2919,6 +2991,15 @@ class Control:
                         self._inbox_seen = seq
                         await self._take_web_message(str(message["text"]))
                         acted += 1
+            elif kind == "now":
+                # "Send now" on a waiting bubble: its own document, so the
+                # message's own is left as it was written — what a session
+                # that stopped never took is found again by its text.
+                mid = str(doc.get("mid") or "")
+                if mid and mid not in self._now_ids:
+                    self._now_ids.add(mid)
+                    await self._hand_over_now(mid)
+                    acted += 1
             elif kind == "approvals":
                 for rid, decision in (doc.get("decisions") or {}).items():
                     pending = self._approvals.get(rid)

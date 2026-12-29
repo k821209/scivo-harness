@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -533,12 +534,33 @@ def cache_note(message: Any) -> str:
         return ""
     return f"cache {_k(read)} read · {_k(new)} new"
 
+# How long a turn that owes an answer to a message sent into it waits on a
+# CLI that says nothing at all. The answer began within a second both times it
+# was measured; this is the bound on never.
+NOW_OWED_SILENCE = 20.0
+
+
+def _prompts_answered(result) -> set[str]:
+    """The ids of the prompts a result says its turn took in. Empty for a CLI
+    that names none, and for a turn that was stopped."""
+    named = getattr(result, "user_message_uuids", None)
+    out = {str(u) for u in named} if isinstance(named, (list, tuple)) else set()
+    first = getattr(result, "user_message_uuid", None)
+    if isinstance(first, str) and first:
+        out.add(first)
+    return out
+
+
 class Repl:
     def __init__(self, session: Session, auto_control: bool = False) -> None:
         self.attachments: list = []   # images queued for the next message (/paste, /img, web)
         # The message another agent sent that the prompt has just handed over
         # (`_input_once` → `_agent_turn`): its words, the name it gave, its id.
         self._agent_now: dict | None = None
+        # Prompts written to the CLI while a turn was running ("Send now" on a
+        # waiting message), by the id each was sent with, until a result
+        # names it: the turn is not over while one of them is unanswered.
+        self._now_open: set[str] = set()
         # Set by /update: the CLI then runs the update and re-executes scivo
         # into this same session, with the control page on if it was on.
         self.relaunch: dict | None = None
@@ -3051,6 +3073,48 @@ class Repl:
                 self._say(ui.dim(f"    {str(name):<20} {tokens:>8,}"))
         self._say("")
 
+    async def _hand_now(self, held) -> str:
+        """Write a waiting web message to the CLI while its turn runs.
+
+        "" when it went; otherwise why it did not, in words for its bubble —
+        and then it is still in the box, next in line.
+
+        The model reads it with the next tool result, in the turn it is in
+        (measured 2026-12-30, CLI 2.1.358: one result names both prompts). It
+        is sent with an id so that result can be told from one that does not
+        answer it — a turn with no tool call left ends without it, and the
+        CLI then runs it as the next turn, which `_turn` goes on to read.
+        """
+        item = held.item
+        text = str((item.get("text") if isinstance(item, dict) else item) or "")
+        images = list(item.get("images") or []) if isinstance(item, dict) else []
+        if text.lstrip().startswith("/"):
+            return ("a line that starts with / is a command, which the session "
+                    "runs itself between turns")
+        if getattr(self.session.rails, "agent", ""):
+            return ("the turn that is running was started by an agent's message, "
+                    "and yours is not joined to it")
+        if self.control.messages.cancel(held.mid) is None:
+            return ""                      # it left for a turn of its own meanwhile
+        sent_as = str(uuid.uuid4())
+        if images:
+            message = _attachments.user_message(text, images)
+        else:
+            message = {"type": "user", "message": {"role": "user", "content": text},
+                       "parent_tool_use_id": None}
+        self._now_open.add(sent_as)
+        try:
+            await self.client.query(_attachments.one({**message, "uuid": sent_as}))
+        except Exception as exc:  # noqa: BLE001 — whatever it was, the message is kept
+            self._now_open.discard(sent_as)
+            self.control.messages.hold(held, front=True)
+            return f"it could not be written to the session ({type(exc).__name__})"
+        self.control.now_taken(held)
+        shown = text if len(text) <= 120 else text[:120] + "…"
+        self._say(ui.dim(f"\n  [web · sent into this turn] {shown}"
+                         + (f"  [{len(images)} image(s)]" if images else "") + "\n"))
+        return ""
+
     async def _guarded_turn(self, line: str) -> bool:
         """One turn, and a new CLI if this one is gone. False: give up.
 
@@ -3079,6 +3143,9 @@ class Repl:
             # hear is a turn that runs — tools and all — with nobody watching.
             raise StreamEnded(pump.why_ended())
         self.session.rails.new_turn()
+        # Nothing has been sent into this turn yet. Before the prompt is
+        # written: from then on the page may send one in.
+        self._now_open = set()
         # A skill the USER typed (`/paper-writing methods`) is expanded by the
         # CLI and never passes through the Skill tool, so it is counted here.
         # It is a tally: whatever it cannot find out, it skips. It does not
@@ -3107,6 +3174,10 @@ class Repl:
             watcher = asyncio.create_task(watch())
         self._stopping = False
         if self.control and self.control.active:
+            # Before `waiting`, which is what writes the head: the page offers
+            # "Send now" from what the head says of this turn.
+            self.control.now_ok = not getattr(self.session.rails, "agent", "")
+            self.control.on_now = self._hand_now
             self.control.waiting = True
         self._last_output = time.monotonic()
         beat = asyncio.create_task(self._heartbeat())
@@ -3124,8 +3195,28 @@ class Repl:
         queue = self.pump.open_turn()
         try:
             with KeyWatcher(stop_now) as keys:
+                owed_since: float | None = None
                 while True:
-                    message = await queue.get()
+                    if owed_since is None:
+                        message = await queue.get()
+                    else:
+                        # The turn ended with a message that was sent into it
+                        # still unanswered; the CLI starts on that one by
+                        # itself. Read on — but not for ever on a CLI that
+                        # says nothing.
+                        try:
+                            message = await asyncio.wait_for(queue.get(), 1.0)
+                        except asyncio.TimeoutError:
+                            if not self._now_open:
+                                break
+                            if time.monotonic() - owed_since > NOW_OWED_SILENCE:
+                                self._now_open = set()
+                                self._say(ui.yellow(
+                                    "\n  the message sent into the last turn has had no answer "
+                                    f"for {NOW_OWED_SILENCE:.0f}s — say it again if it is still wanted\n"))
+                                break
+                            continue
+                        owed_since = time.monotonic()
                     if isinstance(message, PumpClosed):
                         raise StreamEnded(
                             "mid-turn"
@@ -3151,7 +3242,19 @@ class Repl:
                     elif isinstance(message, ResultMessage):
                         self._on_result(message)
                     if isinstance(message, ResultMessage):
-                        break
+                        self._now_open -= _prompts_answered(message)
+                        if not self._now_open:
+                            break
+                        # Measured 2026-12-30: with no tool call left to read
+                        # it at, or after a Stop, the CLI answers a prompt
+                        # written mid-turn as the next turn, at once. That
+                        # turn is this one's to show.
+                        owed_since = time.monotonic()
+                        self._stopping = False
+                        with contextlib.suppress(Exception):
+                            self.session.rails.new_turn()
+                        self._say(ui.dim("\n  [the message sent now is answered next]\n"))
+                        continue
                     if self.session.rails.looping and not self._stopping:
                         # Denying the repeat did not stop it either. End the
                         # turn rather than let it spend the context on a loop.
